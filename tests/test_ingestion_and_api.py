@@ -866,16 +866,20 @@ def test_issue10_three_way_ap_reconciliation_end_to_end(tmp_path) -> None:
         po_csv = (
             b"po_number,line_number,internal_part_num,ordered_qty,ordered_uom,unit_price\n"
             b"PO-100,1,SKU-A,1000,EA,50.0\n"
+            b"PO-100,2,SKU-A,1000,EA,50.0\n"
+            b"PO-100,3,SKU-A,1000,EA,50.0\n"
         )
         asn_csv = (
             b"po_number_ref,po_line_number_ref,raw_supplier_sku,raw_shipped_qty,raw_shipped_uom,raw_eta_date\n"
             b"PO-100,1,SKU-A,8,BOX_100,2026-11-15\n"
+            b"PO-100,2,SKU-A,8,BOX_100,2026-11-15\n"
+            b"PO-100,3,SKU-A,8,BOX_100,2026-11-15\n"
         )
         inv_csv = (
             b"invoice_line_id,invoice_number,invoice_date,po_number_ref,po_line_number_ref,raw_supplier_sku,billed_qty,billed_uom,billed_unit_price\n"
             b"IL-1,INV-1,16.11.2026,PO-100,1,SKU-A,8,BOX_100,5000.0\n"
-            b"IL-2,INV-2,16.11.2026,PO-100,1,SKU-A,1000,EA,50.0\n"
-            b"IL-3,INV-3,16.11.2026,PO-100,1,SKU-A,800,EA,60.0\n"
+            b"IL-2,INV-2,16.11.2026,PO-100,2,SKU-A,1000,EA,50.0\n"
+            b"IL-3,INV-3,16.11.2026,PO-100,3,SKU-A,800,EA,60.0\n"
             b"IL-4,INV-1,17.11.2026,PO-100,1,SKU-A,8,BOX_100,5000.0\n"
         )
 
@@ -908,3 +912,335 @@ def test_issue10_three_way_ap_reconciliation_end_to_end(tmp_path) -> None:
         # IL-4: duplicate of INV-1 -> 40,000 blocked
         assert by_id["IL-4"]["disputed_cash_amount"] == 40000.0
         assert by_id["IL-4"]["ap_verdict"] == "DUPLICATE_INVOICE"
+
+
+def test_issue23_cumulative_split_invoice_and_unspecified_supplier_resolution() -> None:
+    """Covers #23: cumulative split-invoice GRN capacity, non-consuming duplicates, UOM splits, and supplier lookup."""
+    c = TonoplastClient(db_path=":memory:", demo_mode=False)
+    try:
+        c.bootstrap_schema_and_data()
+        c.ingest_table(
+            "SUPPLIER_MASTER",
+            pd.DataFrame(
+                [
+                    {
+                        "supplier_id": "SUP-1",
+                        "supplier_name": "Acme Precision Castings",
+                        "tier_level": "TIER_1",
+                        "industrial_cluster": "WEST",
+                        "state_code": "MH",
+                        "integration_channel": "CSV",
+                        "default_date_format": "YYYY-MM-DD",
+                        "historical_otd_rate": 0.95,
+                        "avg_lead_time_drift_days": 1.0,
+                    },
+                    {
+                        "supplier_id": "SUP-2",
+                        "supplier_name": "Bharat Forgings Ltd",
+                        "tier_level": "TIER_2",
+                        "industrial_cluster": "SOUTH",
+                        "state_code": "TN",
+                        "integration_channel": "CSV",
+                        "default_date_format": "YYYY-MM-DD",
+                        "historical_otd_rate": 0.92,
+                        "avg_lead_time_drift_days": 1.5,
+                    },
+                ]
+            ),
+            persist_csv=False,
+        )
+        c.ingest_table(
+            "ITEM_MASTER",
+            pd.DataFrame(
+                [
+                    {
+                        "internal_part_num": "SKU-A",
+                        "part_description": "Widget A",
+                        "part_category": "CAT",
+                        "base_uom": "EA",
+                        "standard_pack_size_ea": 1.0,
+                        "unit_weight_kg": 1.0,
+                        "standard_cost": 50.0,
+                        "safety_stock_qty": 0.0,
+                        "planned_lead_time_days": 7.0,
+                        "criticality_class": "A",
+                    }
+                ]
+            ),
+            persist_csv=False,
+        )
+        c.ingest_table(
+            "PURCHASE_ORDER_LINES",
+            pd.DataFrame(
+                [
+                    # Line 1: split invoices straddling GRN capacity + rate overcharge (repro from #23)
+                    {
+                        "po_line_id": "PO-100-1",
+                        "po_number": "PO-100",
+                        "line_number": 1,
+                        "supplier_id": "SUP-1",
+                        "internal_part_num": "SKU-A",
+                        "ordered_qty": 1000.0,
+                        "ordered_uom": "EA",
+                        "unit_price": 50.0,
+                        "order_date": "2026-10-01",
+                        "promised_delivery_date": "2026-10-12",
+                        "po_line_status": "OPEN",
+                    },
+                    # Line 2: pure cumulative split overbilling (600 + 600 vs 1000 GRN)
+                    {
+                        "po_line_id": "PO-100-2",
+                        "po_number": "PO-100",
+                        "line_number": 2,
+                        "supplier_id": "SUP-1",
+                        "internal_part_num": "SKU-A",
+                        "ordered_qty": 1000.0,
+                        "ordered_uom": "EA",
+                        "unit_price": 50.0,
+                        "order_date": "2026-10-01",
+                        "promised_delivery_date": "2026-10-12",
+                        "po_line_status": "OPEN",
+                    },
+                    # Line 3: duplicate invoice must NOT consume GRN capacity for subsequent valid invoice
+                    {
+                        "po_line_id": "PO-100-3",
+                        "po_number": "PO-100",
+                        "line_number": 3,
+                        "supplier_id": "SUP-1",
+                        "internal_part_num": "SKU-A",
+                        "ordered_qty": 1000.0,
+                        "ordered_uom": "EA",
+                        "unit_price": 50.0,
+                        "order_date": "2026-10-01",
+                        "promised_delivery_date": "2026-10-12",
+                        "po_line_status": "OPEN",
+                    },
+                    # Line 4: multi-UOM split billing (6 BOX_100 = 600 EA + 500 EA = 1100 EA vs 1000 EA GRN)
+                    {
+                        "po_line_id": "PO-100-4",
+                        "po_number": "PO-100",
+                        "line_number": 4,
+                        "supplier_id": "SUP-1",
+                        "internal_part_num": "SKU-A",
+                        "ordered_qty": 1000.0,
+                        "ordered_uom": "EA",
+                        "unit_price": 50.0,
+                        "order_date": "2026-10-01",
+                        "promised_delivery_date": "2026-10-12",
+                        "po_line_status": "OPEN",
+                    },
+                ]
+            ),
+            persist_csv=False,
+        )
+        c.ingest_table(
+            "ASN_LINES_RAW",
+            pd.DataFrame(
+                [
+                    {
+                        "asn_line_id": f"ASN-{line}",
+                        "asn_number": f"GRN-{line}",
+                        "supplier_id": "SUP-1",
+                        "po_number_ref": "PO-100",
+                        "po_line_number_ref": line,
+                        "raw_supplier_sku": "SKU-A",
+                        "raw_shipped_qty": 1000.0,
+                        "raw_shipped_uom": "EA",
+                        "raw_shipment_date": "2026-10-10",
+                        "raw_eta_date": "2026-10-12",
+                        "carrier_name": "C",
+                        "vehicle_lorry_no": "V",
+                        "source_format": "CSV",
+                        "legacy_etl_status": "ACCEPTED",
+                        "anomaly_type": "CLEAN",
+                        "ingested_at": pd.Timestamp("2026-10-10"),
+                    }
+                    for line in (1, 2, 3, 4)
+                ]
+            ),
+            persist_csv=False,
+        )
+
+        # Omit supplier_id on matched PO rows so ingestion defaults it to UNSPECIFIED
+        inv_raw = pd.DataFrame(
+            [
+                # Line 1: straddling qty + rate overcharge (800 @ 50, then 400 @ 60 vs 1000 GRN)
+                {
+                    "invoice_line_id": "IL-1",
+                    "invoice_number": "INV-101",
+                    "invoice_date": "2026-10-13",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 1,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 800,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+                {
+                    "invoice_line_id": "IL-2",
+                    "invoice_number": "INV-102",
+                    "invoice_date": "2026-10-14",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 1,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 400,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 60.0,
+                },
+                # Line 2: 600 EA + 600 EA against 1000 EA GRN
+                {
+                    "invoice_line_id": "IL-3",
+                    "invoice_number": "INV-201",
+                    "invoice_date": "2026-10-13",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 2,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 600,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+                {
+                    "invoice_line_id": "IL-4",
+                    "invoice_number": "INV-202",
+                    "invoice_date": "2026-10-14",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 2,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 600,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+                # Line 3: 600 EA + duplicate 600 EA + legitimate 400 EA = 1000 EA valid billed
+                {
+                    "invoice_line_id": "IL-5",
+                    "invoice_number": "INV-301",
+                    "invoice_date": "2026-10-13",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 3,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 600,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+                {
+                    "invoice_line_id": "IL-6",
+                    "invoice_number": "INV-301",
+                    "invoice_date": "2026-10-14",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 3,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 600,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+                {
+                    "invoice_line_id": "IL-7",
+                    "invoice_number": "INV-302",
+                    "invoice_date": "2026-10-15",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 3,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 400,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+                # Line 4: multi-UOM split billing (6 BOX_100 + 500 EA = 1100 EA vs 1000 EA GRN)
+                {
+                    "invoice_line_id": "IL-8",
+                    "invoice_number": "INV-401",
+                    "invoice_date": "2026-10-13",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 4,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 6,
+                    "billed_uom": "BOX_100",
+                    "billed_unit_price": 5000.0,
+                },
+                {
+                    "invoice_line_id": "IL-9",
+                    "invoice_number": "INV-402",
+                    "invoice_date": "2026-10-14",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 4,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 500,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+                # Different suppliers submitting same invoice number on an unmatched PO must not collide as duplicate
+                {
+                    "invoice_line_id": "IL-10",
+                    "invoice_number": "INV-999",
+                    "invoice_date": "2026-10-15",
+                    "supplier_id": "SUP-1",
+                    "po_number_ref": "PO-UNKNOWN",
+                    "po_line_number_ref": 1,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 10,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+                {
+                    "invoice_line_id": "IL-11",
+                    "invoice_number": "INV-999",
+                    "invoice_date": "2026-10-16",
+                    "supplier_id": "SUP-2",
+                    "po_number_ref": "PO-UNKNOWN",
+                    "po_line_number_ref": 1,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 10,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+            ]
+        )
+        rep = validate_and_prepare_table(inv_raw, "SUPPLIER_INVOICES")
+        c.ingest_table("SUPPLIER_INVOICES", rep.dataframe, persist_csv=False)
+        ap = c.compute_analytical_marts()["ap_reconciliation_mart"]
+        by_id = {row["invoice_line_id"]: row for row in ap.to_dict(orient="records")}
+
+        # Supplier name resolved from SUPPLIER_MASTER despite UNSPECIFIED default on ingestion
+        assert by_id["IL-1"]["supplier_id"] == "SUP-1"
+        assert by_id["IL-1"]["supplier_name"] == "Acme Precision Castings"
+        assert by_id["IL-2"]["supplier_name"] == "Acme Precision Castings"
+
+        # Line 1: straddling rate + qty overcharge
+        assert by_id["IL-1"]["ap_verdict"] == "CLEAN_3WAY_MATCH"
+        assert by_id["IL-1"]["disputed_cash_amount"] == 0.0
+        assert by_id["IL-2"]["remaining_grn_qty"] == 200.0
+        assert by_id["IL-2"]["covered_grn_qty"] == 200.0
+        assert by_id["IL-2"]["excess_billed_qty"] == 200.0
+        assert by_id["IL-2"]["qty_overbill_amount"] == 12000.0
+        assert by_id["IL-2"]["rate_overcharge_amount"] == 2000.0
+        assert by_id["IL-2"]["disputed_cash_amount"] == 14000.0
+        assert by_id["IL-2"]["approved_payable_amount"] == 10000.0
+
+        # Line 2: cumulative split overbilling
+        assert by_id["IL-3"]["ap_verdict"] == "CLEAN_3WAY_MATCH"
+        assert by_id["IL-4"]["excess_billed_qty"] == 200.0
+        assert by_id["IL-4"]["qty_overbill_amount"] == 10000.0
+        assert by_id["IL-4"]["ap_verdict"] == "INVOICE_EXCEEDS_GRN"
+
+        # Line 3: duplicate does not consume GRN capacity
+        assert by_id["IL-5"]["ap_verdict"] == "CLEAN_3WAY_MATCH"
+        assert by_id["IL-6"]["ap_verdict"] == "DUPLICATE_INVOICE"
+        assert by_id["IL-6"]["disputed_cash_amount"] == 30000.0
+        assert by_id["IL-7"]["remaining_grn_qty"] == 400.0
+        assert by_id["IL-7"]["excess_billed_qty"] == 0.0
+        assert by_id["IL-7"]["disputed_cash_amount"] == 0.0
+        assert by_id["IL-7"]["ap_verdict"] == "CLEAN_3WAY_MATCH"
+
+        # Line 4: multi-UOM partial billing
+        assert by_id["IL-8"]["harmonized_billed_qty"] == 600.0
+        assert by_id["IL-8"]["ap_verdict"] == "CLEAN_3WAY_MATCH"
+        assert by_id["IL-9"]["remaining_grn_qty"] == 400.0
+        assert by_id["IL-9"]["excess_billed_qty"] == 100.0
+        assert by_id["IL-9"]["qty_overbill_amount"] == 5000.0
+        assert by_id["IL-9"]["ap_verdict"] == "INVOICE_EXCEEDS_GRN"
+
+        # Distinct suppliers on unmatched PO do not falsely collide as DUPLICATE_INVOICE
+        assert by_id["IL-10"]["ap_verdict"] == "UNMATCHED_PO"
+        assert by_id["IL-11"]["ap_verdict"] == "UNMATCHED_PO"
+        assert by_id["IL-11"]["supplier_name"] == "Bharat Forgings Ltd"
+    finally:
+        c.close()

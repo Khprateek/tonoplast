@@ -643,12 +643,15 @@ inv_prep AS (
         ON inv.po_number_ref = po.po_number
        AND COALESCE(inv.po_line_number_ref, 1) = po.line_number
     LEFT JOIN tonoplast.SUPPLIER_MASTER sup
-        ON COALESCE(NULLIF(TRIM(inv.supplier_id), ''), po.supplier_id) = sup.supplier_id
+        ON COALESCE(NULLIF(NULLIF(TRIM(inv.supplier_id), ''), 'UNSPECIFIED'), po.supplier_id) = sup.supplier_id
     LEFT JOIN grn_by_po_line grn
         ON inv.po_number_ref = grn.po_number_ref
        AND COALESCE(inv.po_line_number_ref, 1) = grn.po_line_number_ref
     LEFT JOIN tonoplast.SUPPLIER_CATALOG_CROSS_REF xref
-        ON (xref.supplier_id = inv.supplier_id OR xref.supplier_id = 'GLOBAL')
+        ON (
+            xref.supplier_id = COALESCE(NULLIF(NULLIF(TRIM(inv.supplier_id), ''), 'UNSPECIFIED'), po.supplier_id)
+            OR xref.supplier_id = 'GLOBAL'
+        )
        AND REGEXP_REPLACE(UPPER(TRIM(COALESCE(inv.raw_supplier_sku, ''))), '[^A-Z0-9]', '', 'g') = xref.clean_supplier_part_num
        AND xref.is_active = TRUE
     GROUP BY
@@ -686,6 +689,7 @@ inv_harmonized AS (
         END AS po_ordered_qty,
         ROW_NUMBER() OVER (
             PARTITION BY
+                UPPER(TRIM(CAST(ip.supplier_id AS VARCHAR))),
                 UPPER(TRIM(CAST(ip.invoice_number AS VARCHAR))),
                 UPPER(TRIM(CAST(ip.po_number_ref AS VARCHAR))),
                 ip.po_line_number_ref,
@@ -715,6 +719,7 @@ inv_scored AS (
         ih.billed_qty,
         ih.billed_uom,
         ih.harmonized_billed_qty,
+        ih.explicit_grn_received_qty,
         ih.effective_grn_received_qty,
         ih.po_ordered_qty,
         ih.matched_asn_count,
@@ -735,16 +740,51 @@ inv_scored AS (
         ih.ingested_at
     FROM inv_harmonized ih
 ),
+inv_cumulative AS (
+    SELECT
+        s.*,
+        CASE
+            WHEN s.has_duplicate_flag THEN 0.0
+            ELSE COALESCE(
+                SUM(CASE WHEN NOT s.has_duplicate_flag THEN s.harmonized_billed_qty ELSE 0.0 END) OVER (
+                    PARTITION BY UPPER(TRIM(CAST(s.po_number_ref AS VARCHAR))), s.po_line_number_ref
+                    ORDER BY s.invoice_date ASC NULLS LAST, s.ingested_at ASC, s.invoice_line_id ASC
+                    ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+                ),
+                0.0
+            )
+        END AS prior_billed_qty
+    FROM inv_scored s
+),
+inv_capacity AS (
+    SELECT
+        c.*,
+        CASE
+            WHEN c.has_duplicate_flag OR NOT c.po_exists THEN 0.0
+            ELSE ROUND(GREATEST(0.0, c.effective_grn_received_qty - c.prior_billed_qty), 4)
+        END AS remaining_grn_qty,
+        CASE
+            WHEN c.has_duplicate_flag OR NOT c.po_exists THEN 0.0
+            ELSE ROUND(
+                LEAST(
+                    c.harmonized_billed_qty,
+                    GREATEST(0.0, c.effective_grn_received_qty - c.prior_billed_qty)
+                ),
+                4
+            )
+        END AS covered_grn_qty
+    FROM inv_cumulative c
+),
 inv_variances AS (
     SELECT
         s.*,
         CASE
             WHEN s.has_duplicate_flag OR NOT s.po_exists THEN 0.0
-            ELSE ROUND(GREATEST(0.0, s.harmonized_billed_qty - s.effective_grn_received_qty), 4)
+            ELSE ROUND(GREATEST(0.0, s.harmonized_billed_qty - s.remaining_grn_qty), 4)
         END AS excess_billed_qty,
         CASE
             WHEN s.has_duplicate_flag OR NOT s.po_exists THEN 0.0
-            ELSE ROUND(GREATEST(0.0, s.harmonized_billed_qty - s.effective_grn_received_qty) * s.effective_billed_unit_price, 2)
+            ELSE ROUND(GREATEST(0.0, s.harmonized_billed_qty - s.remaining_grn_qty) * s.effective_billed_unit_price, 2)
         END AS qty_overbill_amount,
         CASE
             WHEN s.has_duplicate_flag OR NOT s.po_exists OR s.po_unit_price <= 0 THEN 0.0
@@ -752,13 +792,13 @@ inv_variances AS (
         END AS rate_variance_per_unit,
         CASE
             WHEN s.has_duplicate_flag OR NOT s.po_exists OR s.po_unit_price <= 0 THEN 0.0
-            ELSE ROUND(LEAST(s.harmonized_billed_qty, s.effective_grn_received_qty) * GREATEST(0.0, s.effective_billed_unit_price - s.po_unit_price), 2)
+            ELSE ROUND(s.covered_grn_qty * GREATEST(0.0, s.effective_billed_unit_price - s.po_unit_price), 2)
         END AS rate_overcharge_amount,
         CASE
             WHEN s.po_exists AND s.po_ordered_qty > 0 THEN ROUND(GREATEST(0.0, s.po_ordered_qty - s.effective_grn_received_qty), 4)
             ELSE 0.0
         END AS short_delivery_qty
-    FROM inv_scored s
+    FROM inv_capacity s
 )
 SELECT
     v.*,
