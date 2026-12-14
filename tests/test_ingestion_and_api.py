@@ -1126,3 +1126,95 @@ def test_issue10_three_way_ap_reconciliation_end_to_end(tmp_path) -> None:
         # IL-4: duplicate of INV-1 -> 40,000 blocked
         assert by_id["IL-4"]["disputed_cash_amount"] == 40000.0
         assert by_id["IL-4"]["ap_verdict"] == "DUPLICATE_INVOICE"
+
+
+def test_issue16_netsuite_and_dynamics365_po_and_inventory_round_trip(tmp_path) -> None:
+    """Anonymized Oracle NetSuite / Microsoft Dynamics 365 PO and inventory exports map, validate, and load."""
+    netsuite_po_csv = (
+        b"Document Number,Line Number,Vendor Account,Item Number,Ordered Quantity,Purchase Unit,Expected Receipt Date\n"
+        b"PO-NS-9012,1,VEND-004,PART-DEMO-22,120,EA,2026-11-05\n"
+    )
+    rep_ns = validate_and_prepare_table(load_tabular_file(netsuite_po_csv, filename="ns_po.csv"), "PURCHASE_ORDER_LINES")
+    assert rep_ns.is_valid is True
+    assert rep_ns.mapped_columns == {
+        "Document Number": "po_number",
+        "Line Number": "line_number",
+        "Vendor Account": "supplier_id",
+        "Item Number": "internal_part_num",
+        "Ordered Quantity": "ordered_qty",
+        "Purchase Unit": "ordered_uom",
+        "Expected Receipt Date": "promised_delivery_date",
+    }
+
+    d365_po_buf = BytesIO()
+    pd.DataFrame(
+        [
+            {
+                "Purchase Order Number": "PO-D365-0001",
+                "Supplier Account": "VEND-010",
+                "Item": "PART-DEMO-31",
+                "Quantity": 40,
+                "Units": "PCS",
+                "Confirmed Delivery Date": "2026-12-01",
+            }
+        ]
+    ).to_excel(d365_po_buf, index=False, engine="openpyxl")
+    rep_d365 = validate_and_prepare_table(
+        load_tabular_file(d365_po_buf.getvalue(), filename="d365_po.xlsx"), "PURCHASE_ORDER_LINES"
+    )
+    assert rep_d365.is_valid is True
+    assert rep_d365.mapped_columns == {
+        "Purchase Order Number": "po_number",
+        "Supplier Account": "supplier_id",
+        "Item": "internal_part_num",
+        "Quantity": "ordered_qty",
+        "Units": "ordered_uom",
+        "Confirmed Delivery Date": "promised_delivery_date",
+    }
+    for header in ("Ordered", "Requested Receipt Date"):
+        df = pd.DataFrame([{"Document Number": "PO-1", "Item": "P-1", header: "2026-12-01" if "Date" in header else 5}])
+        assert header in validate_and_prepare_table(df, "PURCHASE_ORDER_LINES").mapped_columns
+
+    inv_csv = (
+        b"Item Number,Site,Bin Code,On Hand,Available Physical\n"
+        b"PART-DEMO-22,SITE-01,BIN-A1,118,120\n"
+    )
+    rep_inv = validate_and_prepare_table(load_tabular_file(inv_csv, filename="ns_inv.csv"), "WAREHOUSE_INVENTORY_LEDGER")
+    assert rep_inv.is_valid is True
+    assert rep_inv.mapped_columns == {
+        "Item Number": "internal_part_num",
+        "Site": "facility_code",
+        "Bin Code": "storage_bin_id",
+        "On Hand": "wms_physical_counted_qty",
+        "Available Physical": "erp_system_on_hand_qty",
+    }
+    alt_inv = pd.DataFrame(
+        [{"Item": "P-1", "Location Code": "L1", "Bin Number": "B1", "Qty. on Hand": 3, "Total Available": 4}]
+    )
+    assert set(validate_and_prepare_table(alt_inv, "WAREHOUSE_INVENTORY_LEDGER").mapped_columns.values()) == {
+        "internal_part_num",
+        "facility_code",
+        "storage_bin_id",
+        "wms_physical_counted_qty",
+        "erp_system_on_hand_qty",
+    }
+    phys_inv = pd.DataFrame([{"Item Number": "P-1", "Physical Inventory": 7}])
+    assert validate_and_prepare_table(phys_inv, "WAREHOUSE_INVENTORY_LEDGER").mapped_columns["Physical Inventory"] == (
+        "wms_physical_counted_qty"
+    )
+
+    client = TonoplastClient(db_path=":memory:", demo_mode=False)
+    try:
+        client.bootstrap_schema_and_data()
+        client.ingest_table("PURCHASE_ORDER_LINES", rep_ns.dataframe, persist_csv=False)
+        client.ingest_table("WAREHOUSE_INVENTORY_LEDGER", rep_inv.dataframe, persist_csv=False)
+        assert client.conn.execute(
+            "SELECT po_number, line_number, supplier_id, internal_part_num, ordered_qty, ordered_uom, "
+            "CAST(promised_delivery_date AS VARCHAR) FROM tonoplast.PURCHASE_ORDER_LINES"
+        ).fetchall() == [("PO-NS-9012", 1, "VEND-004", "PART-DEMO-22", 120.0, "EA", "2026-11-05")]
+        assert client.conn.execute(
+            "SELECT facility_code, storage_bin_id, wms_physical_counted_qty, erp_system_on_hand_qty "
+            "FROM tonoplast.WAREHOUSE_INVENTORY_LEDGER"
+        ).fetchall() == [("SITE-01", "BIN-A1", 118.0, 120.0)]
+    finally:
+        client.close()
