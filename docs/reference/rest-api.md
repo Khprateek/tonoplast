@@ -7,6 +7,10 @@ Tonoplast exposes a FastAPI REST API (`:8000` by default) defined in [`src/tonop
 - **Optional API Key (`TONOPLAST_API_KEY`):** When configured, every `/api/v1/*` route requires either `Authorization: Bearer <key>` or `X-API-Key: <key>` (checked with `hmac.compare_digest`). `/health` stays open for container healthchecks.
 - **Upload Size Limit (`TONOPLAST_MAX_UPLOAD_MB`):** Streaming upload cap (default `25` MB); oversized uploads return HTTP `413`.
 - **RBAC Write Guard:** Mutation routes (`POST /ingest/...`, `/overrides`, `/workspace/*`) enforce `AuthProvider.can_approve_override(tenant)` and return HTTP `403` for read-only roles.
+
+- **Optional Rate Limit (`TONOPLAST_RATE_LIMIT_PER_MIN`):** A sliding 60-second limit per client IP on `/api/v1/*`, checked before the API key so key guessing is throttled too. Requests over the limit get HTTP `429` with `Retry-After`. It is in-process, so behind a reverse proxy or with several workers, enforce limits at the proxy instead.
+
+- **Optional PII Hashing (`TONOPLAST_PII_COLUMNS`, `TONOPLAST_PII_SALT`):** The listed canonical columns (e.g. `vehicle_lorry_no,carrier_name`) are replaced with keyed HMAC-SHA256 tokens (`PII-<16 hex>`) before CSV and DuckDB persistence. Tokens are deterministic, so joins and duplicate checks still work. A salt is required.
 - **CORS (`TONOPLAST_CORS_ORIGINS`):** Optional comma-separated allowed origins.
 
 ---
@@ -92,6 +96,9 @@ Constraints: `transit_delay_days` (`0..30`), `quarantine_defect_pct` (`0.0..1.0`
 | `POST` | `/api/v1/overrides` | Commit a manual SKU/UOM/ETA override to DuckDB and append a SHA-256 hash-chained audit event. |
 | `DELETE` | `/api/v1/overrides/{asn_line_id}?user=api_operator` | Revert an approved override and log a `ROLLBACK_REVERT_TO_BASELINE` audit entry. |
 | `POST` | `/api/v1/overrides/reset` | Clear all planner overrides and log `SYSTEM_RESET_ALL_OVERRIDES`. |
+| `POST` | `/api/v1/alerts/shortages?horizon_hours=48` | Send `CRITICAL_SHORTAGE` events to notification sinks for BOM lines that starve inside the horizon. Each line alerts once until it recovers, so this is safe to call from cron. |
+
+Built-in sinks: set `TONOPLAST_WEBHOOK_URL` (raw JSON payload) and/or `TONOPLAST_SLACK_WEBHOOK_URL` (Slack/Teams `{"text": ...}` message). Override approvals and shortage alerts go to every registered sink. A failing sink is logged and never blocks the request.
 | `GET` | `/api/v1/audit` | Verify the sequential SHA-256 hash chain (`chain_valid`) and return all audit ledger rows. |
 
 ### `POST /api/v1/overrides` Payload

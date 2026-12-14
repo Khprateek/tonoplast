@@ -11,11 +11,12 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hashlib
 from io import BytesIO
+import logging
 import os
 from pathlib import Path
 import re
 import threading
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 from dotenv import load_dotenv
 import pandas as pd
@@ -25,6 +26,7 @@ from tonoplast.data_generator.generate_all import generate_dataset
 from tonoplast.engine import domain_config
 from tonoplast.engine.harmonizer import register_duckdb_udfs
 from tonoplast.engine.plugins import PluginRegistry
+from tonoplast.ingestion.loader import _pii_scrub_config, scrub_pii_columns
 
 load_dotenv()
 GENESIS_HASH: str = "GENESIS_HASH_BLOCK_" + ("0" * 45)
@@ -279,6 +281,8 @@ class TonoplastClient:
         else:
             self.plugins = PluginRegistry()
             self.plugins.discover_entrypoint_plugins("tonoplast.plugins")
+            self.plugins.register_env_notification_sinks()
+        self._alerted_shortages: set[tuple[str, str]] = set()
 
     @property
     def sql_schema(self) -> str:
@@ -594,6 +598,9 @@ class TonoplastClient:
     def ingest_table(self, table_name: str, df: pd.DataFrame, persist_csv: bool = True) -> int:
         """Replaces a table in memory, persists CSV if requested, and syncs directly to DuckDB."""
         key = table_name.upper()
+        pii_cols, pii_salt = _pii_scrub_config()
+        if pii_cols:
+            df = scrub_pii_columns(df, pii_cols, pii_salt)
         with _DUCKDB_LOCK:
             self.ensure_data_loaded()
             self.tables[key] = df.copy()
@@ -1183,19 +1190,64 @@ class TonoplastClient:
             except Exception as exc:
                 raise DatabaseWriteError(f"Planner override for {asn_line_id} failed: {exc}") from exc
 
-        for sink in self.plugins.notification_sinks:
-            sink.notify_shortage(
-                {
-                    "event": "OVERRIDE_APPROVED",
-                    "asn_line_id": asn_line_id,
-                    "resolved_part_num": resolved_part_num,
-                    "normalized_qty": float(normalized_qty),
-                    "action": action,
-                },
-                tenant,
-            )
+        self._notify_sinks(
+            {
+                "event": "OVERRIDE_APPROVED",
+                "asn_line_id": asn_line_id,
+                "resolved_part_num": resolved_part_num,
+                "normalized_qty": float(normalized_qty),
+                "action": action,
+            },
+            tenant,
+        )
 
         return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    def _notify_sinks(self, payload: Dict[str, Any], tenant: Any) -> int:
+        """Deliver to every sink; a failing sink is logged and never breaks the caller."""
+        delivered = 0
+        for sink in self.plugins.notification_sinks:
+            try:
+                sink.notify_shortage(payload, tenant)
+                delivered += 1
+            except Exception as exc:  # noqa: BLE001 - sinks are third-party/network code
+                logging.getLogger(__name__).warning("Notification sink %r failed: %s", sink, exc)
+        return delivered
+
+    def dispatch_shortage_alerts(self, horizon_hours: float | None = None) -> List[Dict[str, Any]]:
+        """Notify sinks of BOM lines that starve inside the planning horizon.
+
+        Each (schedule_id, component_part_num) alerts once until it recovers, so this is safe to poll.
+        """
+        horizon = float(horizon_hours or domain_config.WorkspaceConfig.from_env().planning_horizon_hours)
+        risk = self.compute_analytical_marts()["bom_risk_mart"]
+        critical = risk[
+            (pd.to_numeric(risk["hours_to_starvation_harmonized"], errors="coerce") < horizon)
+            & (pd.to_numeric(risk["true_net_deficit_qty"], errors="coerce") > 0)
+        ] if len(risk) else risk
+        current = {(str(r.schedule_id), str(r.component_part_num)): r for r in critical.itertuples(index=False)}
+        new_keys = [k for k in current if k not in self._alerted_shortages]
+        self._alerted_shortages = set(current)
+
+        tenant = self.plugins.auth_provider.current_tenant()
+        currency = domain_config.WorkspaceConfig.from_env().currency_code
+        alerts: List[Dict[str, Any]] = []
+        for key in sorted(new_keys):
+            r = current[key]
+            payload = {
+                "event": "CRITICAL_SHORTAGE",
+                "schedule_id": key[0],
+                "assembly_line_id": str(r.assembly_line_id),
+                "parent_part_num": str(r.parent_part_num),
+                "component_part_num": key[1],
+                "hours_to_starvation": float(r.hours_to_starvation_harmonized),
+                "true_net_deficit_qty": float(r.true_net_deficit_qty),
+                "total_stoppage_exposure": float(r.total_stoppage_exposure),
+                "currency_code": currency,
+            }
+            self._notify_sinks(payload, tenant)
+            alerts.append(payload)
+        return alerts
 
     def revert_planner_override(
         self,

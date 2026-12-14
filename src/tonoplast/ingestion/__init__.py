@@ -19,6 +19,7 @@ from tonoplast.ingestion.loader import (
     load_tabular_file,
     normalize_stock_bucket_mode,
     parse_mapping_profile,
+    scrub_pii_columns,
     suggest_column_mapping,
     validate_and_prepare_table,
 )
@@ -42,6 +43,7 @@ __all__ = [
     "load_tabular_file",
     "normalize_stock_bucket_mode",
     "parse_mapping_profile",
+    "scrub_pii_columns",
     "suggest_column_mapping",
     "validate_and_prepare_table",
 ]

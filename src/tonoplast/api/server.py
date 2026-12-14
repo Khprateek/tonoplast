@@ -9,10 +9,14 @@ audit verification.
 
 from __future__ import annotations
 
+from collections import deque
 import hmac
 import json
+import math
 import os
 import re
+import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
@@ -186,6 +190,7 @@ def create_app(
     shared: bool | None = None,
     api_key: str | None = None,
     max_upload_mb: float | None = None,
+    rate_limit_per_min: int | None = None,
 ) -> FastAPI:
     api = FastAPI(
         title="Tonoplast Supply Chain API",
@@ -263,11 +268,46 @@ def create_app(
             "db_path": c.db_path,
             "api_key_enabled": bool(configured_api_key),
             "max_upload_mb": resolved_upload_mb,
+            "rate_limit_per_min": rate_limit_per_min,
             "discovered_plugins": list(c.plugins.discovered_plugins),
             "connectors": sorted(c.plugins.connectors.keys()),
         }
 
-    v1 = APIRouter(prefix="/api/v1", dependencies=[Depends(verify_api_key)])
+    if rate_limit_per_min is None:
+        try:
+            rate_limit_per_min = int(os.getenv("TONOPLAST_RATE_LIMIT_PER_MIN", "0").strip() or 0)
+        except ValueError:
+            rate_limit_per_min = 0
+    rate_hits: Dict[str, deque] = {}
+    rate_lock = threading.Lock()
+
+    def enforce_rate_limit(request: Request) -> None:
+        """Sliding 60s window per client IP on /api/v1/* (runs before auth, so key guessing is throttled too).
+
+        ponytail: in-process memory keyed on the socket IP; behind a reverse proxy or with several
+        workers, enforce limits at the proxy instead.
+        """
+        if not rate_limit_per_min or rate_limit_per_min <= 0:
+            return
+        ip = request.client.host if request.client else "unknown"
+        now = time.monotonic()
+        with rate_lock:
+            if len(rate_hits) > 10_000:
+                for k in [k for k, q in rate_hits.items() if not q or now - q[-1] >= 60]:
+                    del rate_hits[k]
+            q = rate_hits.setdefault(ip, deque())
+            while q and now - q[0] >= 60:
+                q.popleft()
+            if len(q) >= rate_limit_per_min:
+                retry = max(1, math.ceil(60 - (now - q[0])))
+                raise HTTPException(
+                    status_code=429,
+                    detail="Rate limit exceeded.",
+                    headers={"Retry-After": str(retry)},
+                )
+            q.append(now)
+
+    v1 = APIRouter(prefix="/api/v1", dependencies=[Depends(enforce_rate_limit), Depends(verify_api_key)])
 
     @v1.get("/workspace/config", tags=["System"])
     def get_workspace_config() -> Dict[str, Any]:
@@ -528,6 +568,15 @@ def create_app(
     ) -> Dict[str, Any]:
         latency_ms = active_client().revert_planner_override(asn_line_id=asn_line_id, user=user)
         return {"status": "reverted", "latency_ms": latency_ms, "asn_line_id": asn_line_id}
+
+    @v1.post("/alerts/shortages", tags=["Triage"])
+    def dispatch_shortage_alerts(
+        horizon_hours: Optional[float] = Query(None, gt=0, description="Defaults to TONOPLAST_PLANNING_HORIZON_HOURS"),
+        _: None = Depends(require_write_access),
+    ) -> Dict[str, Any]:
+        c = active_client()
+        alerts = c.dispatch_shortage_alerts(horizon_hours=horizon_hours)
+        return {"alerts_sent": len(alerts), "sinks": len(c.plugins.notification_sinks), "alerts": alerts}
 
     @v1.post("/overrides/reset", tags=["Triage"])
     def reset_overrides(_: None = Depends(require_write_access)) -> Dict[str, Any]:

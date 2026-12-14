@@ -9,7 +9,11 @@ without forking the core package.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import json
+import os
 from typing import Any, Dict, List, Optional, Protocol, runtime_checkable
+import urllib.request
+
 import pandas as pd
 
 
@@ -52,6 +56,33 @@ class NotificationSink(Protocol):
         ...
 
 
+class WebhookNotificationSink:
+    """POSTs events to a webhook: raw JSON payload, or ``{"text": ...}`` for Slack / Teams incoming webhooks."""
+
+    def __init__(self, url: str, text_format: bool = False, timeout: float = 5.0) -> None:
+        if not url.lower().startswith(("https://", "http://")):
+            raise ValueError("Webhook URL must start with http:// or https://")
+        self.url = url
+        self.text_format = text_format
+        self.timeout = timeout
+
+    def notify_shortage(self, payload: Dict[str, Any], tenant: TenantContext) -> None:
+        if self.text_format:
+            details = ", ".join(f"{k}={v}" for k, v in payload.items() if k != "event")
+            body: Dict[str, Any] = {"text": f"[Tonoplast {tenant.plant_id}] {payload.get('event', 'EVENT')}: {details}"}
+        else:
+            body = {**payload, "tenant_id": tenant.tenant_id, "plant_id": tenant.plant_id}
+        req = urllib.request.Request(
+            self.url,
+            data=json.dumps(body, default=str).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        # ponytail: synchronous POST with a short timeout; move to a background queue if webhooks get slow.
+        with urllib.request.urlopen(req, timeout=self.timeout):
+            pass
+
+
 class DefaultLocalAuthProvider:
     """Permissive single-workspace auth provider used by Tonoplast Community."""
 
@@ -79,6 +110,16 @@ class PluginRegistry:
 
     def register_notification_sink(self, sink: NotificationSink) -> None:
         self.notification_sinks.append(sink)
+
+    def register_env_notification_sinks(self) -> int:
+        """Register built-in sinks from ``TONOPLAST_WEBHOOK_URL`` (JSON) / ``TONOPLAST_SLACK_WEBHOOK_URL`` (text)."""
+        added = 0
+        for env_key, text_format in (("TONOPLAST_WEBHOOK_URL", False), ("TONOPLAST_SLACK_WEBHOOK_URL", True)):
+            url = os.getenv(env_key, "").strip()
+            if url:
+                self.register_notification_sink(WebhookNotificationSink(url, text_format=text_format))
+                added += 1
+        return added
 
     def set_auth_provider(self, provider: AuthProvider) -> None:
         self.auth_provider = provider
