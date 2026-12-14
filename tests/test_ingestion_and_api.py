@@ -1126,3 +1126,78 @@ def test_issue10_three_way_ap_reconciliation_end_to_end(tmp_path) -> None:
         # IL-4: duplicate of INV-1 -> 40,000 blocked
         assert by_id["IL-4"]["disputed_cash_amount"] == 40000.0
         assert by_id["IL-4"]["ap_verdict"] == "DUPLICATE_INVOICE"
+
+
+def test_issue15_shopify_inventory_and_amazon_fba_round_trip(tmp_path) -> None:
+    """Anonymized Shopify inventory and Amazon FBA inventory / inbound shipment exports map, validate, and load."""
+    shopify_csv = (
+        b"Variant SKU,Location,On hand,Committed,Unavailable,Available\n"
+        b"SKU-DEMO-8801,FC-WEST-01,240,40,5,195\n"
+    )
+    rep_shop = validate_and_prepare_table(load_tabular_file(shopify_csv, filename="shopify.csv"), "WAREHOUSE_INVENTORY_LEDGER")
+    assert rep_shop.is_valid is True
+    assert rep_shop.mapped_columns == {
+        "Variant SKU": "internal_part_num",
+        "Location": "storage_bin_id",
+        "On hand": "wms_physical_counted_qty",
+        "Committed": "allocated_to_prod_qty",
+        "Unavailable": "quality_hold_qty",
+    }
+    # "Available" is net of committed/unavailable, so "On hand" keeps precedence for the gross count.
+    assert any("Available" in w for w in rep_shop.warnings)
+
+    fba_inv_csv = (
+        b"seller-sku,fulfillment-center-id,afn-fulfillable-quantity,afn-reserved-quantity,afn-unsellable-quantity\n"
+        b"MSKU-DEMO-1,FC-DEMO-2,90,12,3\n"
+    )
+    rep_fba = validate_and_prepare_table(load_tabular_file(fba_inv_csv, filename="fba.csv"), "WAREHOUSE_INVENTORY_LEDGER")
+    assert rep_fba.is_valid is True
+    assert rep_fba.mapped_columns == {
+        "seller-sku": "internal_part_num",
+        "fulfillment-center-id": "facility_code",
+        "afn-fulfillable-quantity": "wms_physical_counted_qty",
+        "afn-reserved-quantity": "allocated_to_prod_qty",
+        "afn-unsellable-quantity": "quality_hold_qty",
+    }
+    for header, target in (
+        ("Merchant SKU", "internal_part_num"),
+        ("MSKU", "internal_part_num"),
+        ("Fulfillable Quantity", "wms_physical_counted_qty"),
+        ("Reserved Quantity", "allocated_to_prod_qty"),
+        ("Unsellable Quantity", "quality_hold_qty"),
+        ("Fulfillment Center", "facility_code"),
+    ):
+        df = pd.DataFrame([{header: 1}])
+        assert validate_and_prepare_table(df, "WAREHOUSE_INVENTORY_LEDGER").mapped_columns.get(header) == target
+
+    inbound_csv = (
+        b"Inbound Shipment ID,PO Number,Merchant SKU,Units Shipped,UOM\n"
+        b"FBA-DEMO-15,PO-DEMO-1,MSKU-DEMO-1,48,EA\n"
+    )
+    rep_asn = validate_and_prepare_table(load_tabular_file(inbound_csv, filename="inbound.csv"), "ASN_LINES_RAW")
+    assert rep_asn.is_valid is True
+    assert rep_asn.mapped_columns == {
+        "Inbound Shipment ID": "asn_number",
+        "PO Number": "po_number_ref",
+        "Merchant SKU": "raw_supplier_sku",
+        "Units Shipped": "raw_shipped_qty",
+        "UOM": "raw_shipped_uom",
+    }
+    for header in ("Quantity Shipped", "Seller SKU", "MSKU", "Variant SKU"):
+        df = pd.DataFrame([{header: "X"}])
+        assert header in validate_and_prepare_table(df, "ASN_LINES_RAW").mapped_columns
+
+    client = TonoplastClient(db_path=":memory:", demo_mode=False)
+    try:
+        client.bootstrap_schema_and_data()
+        client.ingest_table("WAREHOUSE_INVENTORY_LEDGER", rep_shop.dataframe, persist_csv=False)
+        client.ingest_table("ASN_LINES_RAW", rep_asn.dataframe, persist_csv=False)
+        assert client.conn.execute(
+            "SELECT internal_part_num, storage_bin_id, wms_physical_counted_qty, allocated_to_prod_qty, quality_hold_qty "
+            "FROM tonoplast.WAREHOUSE_INVENTORY_LEDGER"
+        ).fetchall() == [("SKU-DEMO-8801", "FC-WEST-01", 240.0, 40.0, 5.0)]
+        assert client.conn.execute(
+            "SELECT asn_number, raw_supplier_sku, raw_shipped_qty FROM tonoplast.ASN_LINES_RAW"
+        ).fetchall() == [("FBA-DEMO-15", "MSKU-DEMO-1", 48.0)]
+    finally:
+        client.close()
