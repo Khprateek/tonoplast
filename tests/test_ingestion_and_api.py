@@ -12,6 +12,7 @@ from tonoplast.api.server import create_app
 from tonoplast.engine import TonoplastClient, reset_shared_clients
 from tonoplast.ingestion import (
     UNMAPPED_COLUMN_LABEL,
+    auto_map_columns,
     build_interactive_explicit_mapping,
     build_mapping_profile,
     load_tabular_file,
@@ -1126,3 +1127,121 @@ def test_issue10_three_way_ap_reconciliation_end_to_end(tmp_path) -> None:
         # IL-4: duplicate of INV-1 -> 40,000 blocked
         assert by_id["IL-4"]["disputed_cash_amount"] == 40000.0
         assert by_id["IL-4"]["ap_verdict"] == "DUPLICATE_INVOICE"
+
+
+def test_odoo_and_erpnext_po_and_stock_round_trip(tmp_path) -> None:
+    """Covers #14: anonymized Odoo and ERPNext PO and stock CSV/XLSX exports round-trip cleanly."""
+    odoo_po_csv = (
+        b"Order Reference,Supplier,Item Code,Product Qty,Product UoM,Unit Price,Scheduled Date\n"
+        b"PO-DEMO-0412,SUP-DEMO-09,COMP-RES-10K,500,EA,1.25,2026-10-20\n"
+    )
+    raw_odoo_po = load_tabular_file(odoo_po_csv, filename="odoo_po.csv")
+    mapped_po_df, po_rename = auto_map_columns(raw_odoo_po, "PURCHASE_ORDER_LINES")
+    assert po_rename == {
+        "Order Reference": "po_number",
+        "Supplier": "supplier_id",
+        "Item Code": "internal_part_num",
+        "Product Qty": "ordered_qty",
+        "Product UoM": "ordered_uom",
+        "Unit Price": "unit_price",
+        "Scheduled Date": "promised_delivery_date",
+    }
+    assert set(po_rename.values()).issubset(set(mapped_po_df.columns))
+
+    rep_odoo_po = validate_and_prepare_table(raw_odoo_po, "PURCHASE_ORDER_LINES")
+    assert rep_odoo_po.is_valid is True
+    assert rep_odoo_po.rows_loaded == 1
+    assert rep_odoo_po.dataframe.iloc[0]["po_number"] == "PO-DEMO-0412"
+    assert rep_odoo_po.dataframe.iloc[0]["supplier_id"] == "SUP-DEMO-09"
+    assert rep_odoo_po.dataframe.iloc[0]["internal_part_num"] == "COMP-RES-10K"
+    assert float(rep_odoo_po.dataframe.iloc[0]["ordered_qty"]) == 500.0
+    assert rep_odoo_po.dataframe.iloc[0]["ordered_uom"] == "EA"
+    assert float(rep_odoo_po.dataframe.iloc[0]["unit_price"]) == 1.25
+    assert rep_odoo_po.dataframe.iloc[0]["promised_delivery_date"] == "2026-10-20"
+
+    erpnext_po_buf = BytesIO()
+    pd.DataFrame(
+        [
+            {
+                "PO Reference": "PO-ERP-0901",
+                "Vendor": "SUP-ERP-02",
+                "Product": "PART-ERP-11",
+                "Product Qty": 250,
+                "Purchase UOM": "KG",
+                "Required By": "2026-11-10",
+            }
+        ]
+    ).to_excel(erpnext_po_buf, index=False, engine="openpyxl")
+    raw_erpnext_po = load_tabular_file(erpnext_po_buf.getvalue(), filename="erpnext_po.xlsx")
+    rep_erpnext_po = validate_and_prepare_table(raw_erpnext_po, "PURCHASE_ORDER_LINES")
+    assert rep_erpnext_po.is_valid is True
+    assert rep_erpnext_po.mapped_columns == {
+        "PO Reference": "po_number",
+        "Vendor": "supplier_id",
+        "Product": "internal_part_num",
+        "Product Qty": "ordered_qty",
+        "Purchase UOM": "ordered_uom",
+        "Required By": "promised_delivery_date",
+    }
+    assert rep_erpnext_po.dataframe.iloc[0]["po_number"] == "PO-ERP-0901"
+    assert rep_erpnext_po.dataframe.iloc[0]["ordered_uom"] == "KG"
+    assert rep_erpnext_po.dataframe.iloc[0]["promised_delivery_date"] == "2026-11-10"
+
+    stock_csv = (
+        b"Product,On Hand Quantity,Forecasted Quantity,Reserved Qty\n"
+        b"COMP-RES-10K,420,500,35\n"
+    )
+    raw_stock = load_tabular_file(stock_csv, filename="odoo_stock.csv")
+    _, stock_rename = auto_map_columns(raw_stock, "WAREHOUSE_INVENTORY_LEDGER")
+    assert stock_rename == {
+        "Product": "internal_part_num",
+        "On Hand Quantity": "wms_physical_counted_qty",
+        "Forecasted Quantity": "erp_system_on_hand_qty",
+        "Reserved Qty": "allocated_to_prod_qty",
+    }
+    rep_stock = validate_and_prepare_table(raw_stock, "WAREHOUSE_INVENTORY_LEDGER")
+    assert rep_stock.is_valid is True
+    assert rep_stock.dataframe.iloc[0]["internal_part_num"] == "COMP-RES-10K"
+    assert float(rep_stock.dataframe.iloc[0]["wms_physical_counted_qty"]) == 420.0
+    assert float(rep_stock.dataframe.iloc[0]["erp_system_on_hand_qty"]) == 500.0
+    assert float(rep_stock.dataframe.iloc[0]["allocated_to_prod_qty"]) == 35.0
+
+    erpnext_stock_df = pd.DataFrame(
+        [{"Item Code": "PART-ERP-11", "Actual Qty": 300, "Projected Qty": 340, "Reserved Qty": 20}]
+    )
+    rep_erpnext_stock = validate_and_prepare_table(erpnext_stock_df, "WAREHOUSE_INVENTORY_LEDGER")
+    assert rep_erpnext_stock.is_valid is True
+    assert rep_erpnext_stock.mapped_columns == {
+        "Item Code": "internal_part_num",
+        "Actual Qty": "wms_physical_counted_qty",
+        "Projected Qty": "erp_system_on_hand_qty",
+        "Reserved Qty": "allocated_to_prod_qty",
+    }
+
+    api = create_app(data_dir=str(tmp_path), db_path=":memory:", demo_mode=False, shared=False)
+    with TestClient(api) as client:
+        assert (
+            client.post(
+                "/api/v1/ingest/PURCHASE_ORDER_LINES",
+                files={"file": ("odoo_po.csv", odoo_po_csv, "text/csv")},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/v1/ingest/WAREHOUSE_INVENTORY_LEDGER",
+                files={"file": ("odoo_stock.csv", stock_csv, "text/csv")},
+            ).status_code
+            == 200
+        )
+        assert client.get("/api/v1/summary").status_code == 200
+        po_rows = api.state.client.conn.execute(
+            "SELECT po_number, supplier_id, internal_part_num, ordered_qty, ordered_uom "
+            "FROM tonoplast.PURCHASE_ORDER_LINES"
+        ).fetchall()
+        assert po_rows == [("PO-DEMO-0412", "SUP-DEMO-09", "COMP-RES-10K", 500.0, "EA")]
+        inv_rows = api.state.client.conn.execute(
+            "SELECT internal_part_num, wms_physical_counted_qty, erp_system_on_hand_qty, allocated_to_prod_qty "
+            "FROM tonoplast.WAREHOUSE_INVENTORY_LEDGER"
+        ).fetchall()
+        assert inv_rows == [("COMP-RES-10K", 420.0, 500.0, 35.0)]
