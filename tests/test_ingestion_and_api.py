@@ -12,6 +12,7 @@ from tonoplast.api.server import create_app
 from tonoplast.engine import TonoplastClient, reset_shared_clients
 from tonoplast.ingestion import (
     UNMAPPED_COLUMN_LABEL,
+    auto_map_columns,
     build_interactive_explicit_mapping,
     build_mapping_profile,
     load_tabular_file,
@@ -1126,3 +1127,95 @@ def test_issue10_three_way_ap_reconciliation_end_to_end(tmp_path) -> None:
         # IL-4: duplicate of INV-1 -> 40,000 blocked
         assert by_id["IL-4"]["disputed_cash_amount"] == 40000.0
         assert by_id["IL-4"]["ap_verdict"] == "DUPLICATE_INVOICE"
+
+
+def test_shopify_and_amazon_fba_inventory_and_inbound_round_trip(tmp_path) -> None:
+    """Covers #15: anonymized Shopify inventory and Amazon FBA inbound/inventory exports round-trip cleanly."""
+    shopify_inv_csv = (
+        b"Variant SKU,Location,On hand,Committed,Unavailable\n"
+        b"SKU-DEMO-8801,FC-WEST-01,240,40,5\n"
+    )
+    raw_shopify = load_tabular_file(shopify_inv_csv, filename="shopify_inventory.csv")
+    _, shopify_rename = auto_map_columns(raw_shopify, "WAREHOUSE_INVENTORY_LEDGER")
+    assert shopify_rename == {
+        "Variant SKU": "internal_part_num",
+        "Location": "storage_bin_id",
+        "On hand": "wms_physical_counted_qty",
+        "Committed": "allocated_to_prod_qty",
+        "Unavailable": "quality_hold_qty",
+    }
+    rep_shopify = validate_and_prepare_table(raw_shopify, "WAREHOUSE_INVENTORY_LEDGER")
+    assert rep_shopify.is_valid is True
+    assert rep_shopify.dataframe.iloc[0]["internal_part_num"] == "SKU-DEMO-8801"
+    assert rep_shopify.dataframe.iloc[0]["storage_bin_id"] == "FC-WEST-01"
+    assert float(rep_shopify.dataframe.iloc[0]["wms_physical_counted_qty"]) == 240.0
+    assert float(rep_shopify.dataframe.iloc[0]["allocated_to_prod_qty"]) == 40.0
+    assert float(rep_shopify.dataframe.iloc[0]["quality_hold_qty"]) == 5.0
+
+    fba_inv_csv = (
+        b"Fulfillment Center ID,MSKU,afn-fulfillable-quantity,afn-reserved-quantity,afn-unsellable-quantity\n"
+        b"ONT8,MSKU-FBA-701,180,25,3\n"
+    )
+    raw_fba_inv = load_tabular_file(fba_inv_csv, filename="fba_inventory.csv")
+    rep_fba_inv = validate_and_prepare_table(raw_fba_inv, "WAREHOUSE_INVENTORY_LEDGER")
+    assert rep_fba_inv.is_valid is True
+    assert rep_fba_inv.mapped_columns == {
+        "Fulfillment Center ID": "facility_code",
+        "MSKU": "internal_part_num",
+        "afn-fulfillable-quantity": "wms_physical_counted_qty",
+        "afn-reserved-quantity": "allocated_to_prod_qty",
+        "afn-unsellable-quantity": "quality_hold_qty",
+    }
+    assert rep_fba_inv.dataframe.iloc[0]["facility_code"] == "ONT8"
+    assert rep_fba_inv.dataframe.iloc[0]["internal_part_num"] == "MSKU-FBA-701"
+    assert float(rep_fba_inv.dataframe.iloc[0]["wms_physical_counted_qty"]) == 180.0
+    assert float(rep_fba_inv.dataframe.iloc[0]["allocated_to_prod_qty"]) == 25.0
+    assert float(rep_fba_inv.dataframe.iloc[0]["quality_hold_qty"]) == 3.0
+
+    fba_inbound_csv = (
+        b"Inbound Shipment ID,PO,Merchant SKU,Quantity Shipped,Unit\n"
+        b"FBA17XYZ001,PO-FBA-101,MSKU-FBA-701,120,EA\n"
+    )
+    raw_fba_inbound = load_tabular_file(fba_inbound_csv, filename="fba_inbound.csv")
+    _, inbound_rename = auto_map_columns(raw_fba_inbound, "ASN_LINES_RAW")
+    assert inbound_rename == {
+        "Inbound Shipment ID": "asn_number",
+        "PO": "po_number_ref",
+        "Merchant SKU": "raw_supplier_sku",
+        "Quantity Shipped": "raw_shipped_qty",
+        "Unit": "raw_shipped_uom",
+    }
+    rep_fba_inbound = validate_and_prepare_table(raw_fba_inbound, "ASN_LINES_RAW")
+    assert rep_fba_inbound.is_valid is True
+    assert rep_fba_inbound.dataframe.iloc[0]["asn_number"] == "FBA17XYZ001"
+    assert rep_fba_inbound.dataframe.iloc[0]["po_number_ref"] == "PO-FBA-101"
+    assert rep_fba_inbound.dataframe.iloc[0]["raw_supplier_sku"] == "MSKU-FBA-701"
+    assert float(rep_fba_inbound.dataframe.iloc[0]["raw_shipped_qty"]) == 120.0
+
+    api = create_app(data_dir=str(tmp_path), db_path=":memory:", demo_mode=False, shared=False)
+    with TestClient(api) as client:
+        assert (
+            client.post(
+                "/api/v1/ingest/WAREHOUSE_INVENTORY_LEDGER",
+                files={"file": ("shopify_inventory.csv", shopify_inv_csv, "text/csv")},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/v1/ingest/ASN_LINES_RAW",
+                files={"file": ("fba_inbound.csv", fba_inbound_csv, "text/csv")},
+            ).status_code
+            == 200
+        )
+        assert client.get("/api/v1/summary").status_code == 200
+        inv_rows = api.state.client.conn.execute(
+            "SELECT internal_part_num, storage_bin_id, wms_physical_counted_qty, allocated_to_prod_qty, quality_hold_qty "
+            "FROM tonoplast.WAREHOUSE_INVENTORY_LEDGER"
+        ).fetchall()
+        assert inv_rows == [("SKU-DEMO-8801", "FC-WEST-01", 240.0, 40.0, 5.0)]
+        asn_rows = api.state.client.conn.execute(
+            "SELECT asn_number, po_number_ref, raw_supplier_sku, raw_shipped_qty "
+            "FROM tonoplast.ASN_LINES_RAW"
+        ).fetchall()
+        assert asn_rows == [("FBA17XYZ001", "PO-FBA-101", "MSKU-FBA-701", 120.0)]
