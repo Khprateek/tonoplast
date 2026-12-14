@@ -1126,3 +1126,92 @@ def test_issue10_three_way_ap_reconciliation_end_to_end(tmp_path) -> None:
         # IL-4: duplicate of INV-1 -> 40,000 blocked
         assert by_id["IL-4"]["disputed_cash_amount"] == 40000.0
         assert by_id["IL-4"]["ap_verdict"] == "DUPLICATE_INVOICE"
+
+
+def test_issue14_odoo_and_erpnext_po_and_stock_round_trip(tmp_path) -> None:
+    """Anonymized Odoo / ERPNext purchase order and stock exports map, validate, and load."""
+    odoo_po_csv = (
+        b"Order Reference,Supplier,Item Code,Product Qty,Product UoM,Unit Price,Scheduled Date\n"
+        b"PO-DEMO-0412,SUP-DEMO-09,COMP-RES-10K,500,EA,1.25,2026-10-20\n"
+    )
+    rep_odoo = validate_and_prepare_table(load_tabular_file(odoo_po_csv, filename="odoo_po.csv"), "PURCHASE_ORDER_LINES")
+    assert rep_odoo.is_valid is True
+    assert rep_odoo.mapped_columns == {
+        "Order Reference": "po_number",
+        "Supplier": "supplier_id",
+        "Item Code": "internal_part_num",
+        "Product Qty": "ordered_qty",
+        "Product UoM": "ordered_uom",
+        "Unit Price": "unit_price",
+        "Scheduled Date": "promised_delivery_date",
+    }
+
+    erpnext_po_buf = BytesIO()
+    pd.DataFrame(
+        [
+            {
+                "PO Reference": "PUR-ORD-DEMO-0001",
+                "Vendor": "SUP-DEMO-11",
+                "Product": "COMP-CAP-1UF",
+                "Quantity Ordered": 250,
+                "Purchase UOM": "Nos",
+                "Required By": "2026-11-15",
+            }
+        ]
+    ).to_excel(erpnext_po_buf, index=False, engine="openpyxl")
+    rep_erpnext = validate_and_prepare_table(
+        load_tabular_file(erpnext_po_buf.getvalue(), filename="erpnext_po.xlsx"), "PURCHASE_ORDER_LINES"
+    )
+    assert rep_erpnext.is_valid is True
+    assert rep_erpnext.mapped_columns == {
+        "PO Reference": "po_number",
+        "Vendor": "supplier_id",
+        "Product": "internal_part_num",
+        "Quantity Ordered": "ordered_qty",
+        "Purchase UOM": "ordered_uom",
+        "Required By": "promised_delivery_date",
+    }
+    assert pd.DataFrame([{"Stock UOM": "Nos"}]).pipe(
+        validate_and_prepare_table, "PURCHASE_ORDER_LINES"
+    ).mapped_columns == {"Stock UOM": "ordered_uom"}
+
+    erpnext_stock_csv = (
+        b"Item Code,Warehouse,Actual Qty,Projected Qty,Reserved Qty\n"
+        b"COMP-RES-10K,Stores - DEMO,480,530,20\n"
+    )
+    rep_stock = validate_and_prepare_table(
+        load_tabular_file(erpnext_stock_csv, filename="erpnext_stock.csv"), "WAREHOUSE_INVENTORY_LEDGER"
+    )
+    assert rep_stock.is_valid is True
+    assert rep_stock.mapped_columns == {
+        "Item Code": "internal_part_num",
+        "Warehouse": "facility_code",
+        "Actual Qty": "wms_physical_counted_qty",
+        "Projected Qty": "erp_system_on_hand_qty",
+        "Reserved Qty": "allocated_to_prod_qty",
+    }
+    for header, target in (
+        ("Product", "internal_part_num"),
+        ("On Hand Quantity", "wms_physical_counted_qty"),
+        ("Balance Qty", "wms_physical_counted_qty"),
+        ("Available Quantity", "erp_system_on_hand_qty"),
+        ("Forecasted Quantity", "erp_system_on_hand_qty"),
+    ):
+        df = pd.DataFrame([{header: 1}])
+        assert validate_and_prepare_table(df, "WAREHOUSE_INVENTORY_LEDGER").mapped_columns == {header: target}
+
+    client = TonoplastClient(db_path=":memory:", demo_mode=False)
+    try:
+        client.bootstrap_schema_and_data()
+        client.ingest_table("PURCHASE_ORDER_LINES", rep_odoo.dataframe, persist_csv=False)
+        client.ingest_table("WAREHOUSE_INVENTORY_LEDGER", rep_stock.dataframe, persist_csv=False)
+        assert client.conn.execute(
+            "SELECT po_number, supplier_id, internal_part_num, ordered_qty, ordered_uom, unit_price, "
+            "CAST(promised_delivery_date AS VARCHAR) FROM tonoplast.PURCHASE_ORDER_LINES"
+        ).fetchall() == [("PO-DEMO-0412", "SUP-DEMO-09", "COMP-RES-10K", 500.0, "EA", 1.25, "2026-10-20")]
+        assert client.conn.execute(
+            "SELECT internal_part_num, wms_physical_counted_qty, erp_system_on_hand_qty, allocated_to_prod_qty "
+            "FROM tonoplast.WAREHOUSE_INVENTORY_LEDGER"
+        ).fetchall() == [("COMP-RES-10K", 480.0, 530.0, 20.0)]
+    finally:
+        client.close()
