@@ -43,7 +43,7 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "asn_number": ["asn_number", "asn_no", "asn", "dispatch_no", "shipment_id", "waybill"],
             "supplier_id": ["supplier_id", "vendor_id", "vendor_code", "supplier_code"],
             "po_number_ref": ["po_number_ref", "po_number", "po_no", "po", "purchase_order"],
-            "po_line_number_ref": ["po_line_number_ref", "po_line", "line_number", "line_no"],
+            "po_line_number_ref": ["po_line_number_ref", "po_line", "line_number", "line_no", "po_item", "item_no", "line_item"],
             "raw_supplier_sku": ["raw_supplier_sku", "supplier_sku", "vendor_sku", "part_number", "sku", "item_code"],
             "raw_shipped_qty": ["raw_shipped_qty", "shipped_qty", "qty", "quantity", "dispatch_qty"],
             "raw_shipped_uom": ["raw_shipped_uom", "shipped_uom", "uom", "unit", "pack_unit"],
@@ -68,7 +68,16 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "criticality_class": "B",
         },
         "aliases": {
-            "internal_part_num": ["internal_part_num", "part_num", "part_no", "sku", "material_code", "stock_item"],
+            "internal_part_num": [
+                "internal_part_num",
+                "part_num",
+                "part_no",
+                "sku",
+                "material_code",
+                "stock_item",
+                "material",
+                "item_code",
+            ],
             "part_description": ["part_description", "description", "part_name", "material_desc", "item_name"],
             "part_category": ["part_category", "category", "commodity"],
             "base_uom": ["base_uom", "uom", "base_unit", "unit"],
@@ -113,7 +122,7 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
         "aliases": {
             "po_line_id": ["po_line_id"],
             "po_number": ["po_number", "po_no", "po", "purchasing_document", "purchase_order"],
-            "line_number": ["line_number", "po_line", "line_no"],
+            "line_number": ["line_number", "po_line", "line_no", "po_item", "item_no", "line_item"],
             "supplier_id": ["supplier_id", "vendor_id", "vendor_name"],
             "internal_part_num": [
                 "internal_part_num",

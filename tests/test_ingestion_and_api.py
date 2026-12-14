@@ -1126,3 +1126,48 @@ def test_issue10_three_way_ap_reconciliation_end_to_end(tmp_path) -> None:
         # IL-4: duplicate of INV-1 -> 40,000 blocked
         assert by_id["IL-4"]["disputed_cash_amount"] == 40000.0
         assert by_id["IL-4"]["ap_verdict"] == "DUPLICATE_INVOICE"
+
+
+def test_issue17_sap_material_and_multi_line_po_item_aliases(tmp_path) -> None:
+    """SAP 'Material' maps on ITEM_MASTER and 'PO Item' / 'Item No' / 'Line Item' keep multi-line PO lines distinct."""
+    items_csv = b"Material,Description,Base Unit\nMAT-DEMO-100,Demo Bracket,EA\nMAT-DEMO-200,Demo Resin,KG\n"
+    rep_items = validate_and_prepare_table(load_tabular_file(items_csv, filename="mm60.csv"), "ITEM_MASTER")
+    assert rep_items.is_valid is True
+    assert rep_items.mapped_columns["Material"] == "internal_part_num"
+    assert list(rep_items.dataframe["internal_part_num"]) == ["MAT-DEMO-100", "MAT-DEMO-200"]
+
+    item_code_df = pd.DataFrame([{"Item Code": "IC-1", "Description": "Demo", "UOM": "EA"}])
+    assert validate_and_prepare_table(item_code_df, "ITEM_MASTER").mapped_columns["Item Code"] == "internal_part_num"
+
+    po_csv = (
+        b"Purchasing Document,PO Item,Material,Open Quantity,Order Unit\n"
+        b"PO-DEMO-7710,10,MAT-DEMO-100,250,EA\n"
+        b"PO-DEMO-7710,20,MAT-DEMO-200,100,KG\n"
+    )
+    rep_po = validate_and_prepare_table(load_tabular_file(po_csv, filename="me2n.csv"), "PURCHASE_ORDER_LINES")
+    assert rep_po.is_valid is True
+    assert rep_po.mapped_columns["PO Item"] == "line_number"
+    assert [int(x) for x in rep_po.dataframe["line_number"]] == [10, 20]
+
+    for header in ("Item No", "Line Item"):
+        df = pd.DataFrame([{"PO Number": "PO-1", header: 20, "Material": "M", "Qty": 1}])
+        assert validate_and_prepare_table(df, "PURCHASE_ORDER_LINES").mapped_columns[header] == "line_number"
+
+    asn_df = pd.DataFrame(
+        [{"ASN No": "ASN-1", "PO Number": "PO-DEMO-7710", "PO Item": 20, "Supplier SKU": "S-200", "Qty": 100, "UOM": "KG"}]
+    )
+    rep_asn = validate_and_prepare_table(asn_df, "ASN_LINES_RAW")
+    assert rep_asn.mapped_columns["PO Item"] == "po_line_number_ref"
+    assert rep_asn.mapped_columns["ASN No"] == "asn_number"
+
+    client = TonoplastClient(db_path=":memory:", demo_mode=False)
+    try:
+        client.bootstrap_schema_and_data()
+        client.ingest_table("ITEM_MASTER", rep_items.dataframe, persist_csv=False)
+        client.ingest_table("PURCHASE_ORDER_LINES", rep_po.dataframe, persist_csv=False)
+        rows = client.conn.execute(
+            "SELECT po_number, line_number, internal_part_num FROM tonoplast.PURCHASE_ORDER_LINES ORDER BY line_number"
+        ).fetchall()
+        assert rows == [("PO-DEMO-7710", 10, "MAT-DEMO-100"), ("PO-DEMO-7710", 20, "MAT-DEMO-200")]
+    finally:
+        client.close()
