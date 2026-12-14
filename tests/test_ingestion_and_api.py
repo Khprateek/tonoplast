@@ -12,6 +12,7 @@ from tonoplast.api.server import create_app
 from tonoplast.engine import TonoplastClient, reset_shared_clients
 from tonoplast.ingestion import (
     UNMAPPED_COLUMN_LABEL,
+    auto_map_columns,
     build_interactive_explicit_mapping,
     build_mapping_profile,
     load_tabular_file,
@@ -1126,3 +1127,106 @@ def test_issue10_three_way_ap_reconciliation_end_to_end(tmp_path) -> None:
         # IL-4: duplicate of INV-1 -> 40,000 blocked
         assert by_id["IL-4"]["disputed_cash_amount"] == 40000.0
         assert by_id["IL-4"]["ap_verdict"] == "DUPLICATE_INVOICE"
+
+
+def test_item_master_material_and_multiline_po_item_aliases(tmp_path) -> None:
+    """Covers #17: ITEM_MASTER Material/Item Code and multi-line PO/ASN line-number aliases round-trip cleanly."""
+    item_csv = (
+        b"Material,Material Desc,UOM\n"
+        b"MAT-DEMO-100,Steel Bolt M8,EA\n"
+        b"MAT-DEMO-200,Copper Coil,KG\n"
+    )
+    raw_items = load_tabular_file(item_csv, filename="sap_item_master.csv")
+    _, item_rename = auto_map_columns(raw_items, "ITEM_MASTER")
+    assert item_rename == {
+        "Material": "internal_part_num",
+        "Material Desc": "part_description",
+        "UOM": "base_uom",
+    }
+    rep_items = validate_and_prepare_table(raw_items, "ITEM_MASTER")
+    assert rep_items.is_valid is True
+    assert list(rep_items.dataframe["internal_part_num"]) == ["MAT-DEMO-100", "MAT-DEMO-200"]
+
+    item_code_df = pd.DataFrame([{"Item Code": "MAT-DEMO-300", "Item Name": "Rubber Gasket", "Base Unit": "EA"}])
+    rep_item_code = validate_and_prepare_table(item_code_df, "ITEM_MASTER")
+    assert rep_item_code.is_valid is True
+    assert rep_item_code.mapped_columns["Item Code"] == "internal_part_num"
+
+    po_csv = (
+        b"Purchasing Document,PO Item,Material,Open Quantity,Order Unit\n"
+        b"PO-DEMO-7710,10,MAT-DEMO-100,250,EA\n"
+        b"PO-DEMO-7710,20,MAT-DEMO-200,100,KG\n"
+    )
+    raw_po = load_tabular_file(po_csv, filename="sap_multiline_po.csv")
+    _, po_rename = auto_map_columns(raw_po, "PURCHASE_ORDER_LINES")
+    assert po_rename == {
+        "Purchasing Document": "po_number",
+        "PO Item": "line_number",
+        "Material": "internal_part_num",
+        "Open Quantity": "ordered_qty",
+        "Order Unit": "ordered_uom",
+    }
+    rep_po = validate_and_prepare_table(raw_po, "PURCHASE_ORDER_LINES")
+    assert rep_po.is_valid is True
+    assert list(rep_po.dataframe["line_number"]) == [10, 20]
+
+    asn_csv = (
+        b"Dispatch No,PO,Line Item,Item Code,Shipped Qty,UOM,ETA\n"
+        b"ASN-7710-A,PO-DEMO-7710,10,MAT-DEMO-100,250,EA,2026-11-15\n"
+        b"ASN-7710-B,PO-DEMO-7710,20,MAT-DEMO-200,100,KG,2026-11-15\n"
+    )
+    raw_asn = load_tabular_file(asn_csv, filename="multiline_asn.csv")
+    _, asn_rename = auto_map_columns(raw_asn, "ASN_LINES_RAW")
+    assert asn_rename == {
+        "Dispatch No": "asn_number",
+        "PO": "po_number_ref",
+        "Line Item": "po_line_number_ref",
+        "Item Code": "raw_supplier_sku",
+        "Shipped Qty": "raw_shipped_qty",
+        "UOM": "raw_shipped_uom",
+        "ETA": "raw_eta_date",
+    }
+    rep_asn = validate_and_prepare_table(raw_asn, "ASN_LINES_RAW")
+    assert rep_asn.is_valid is True
+    assert list(rep_asn.dataframe["po_line_number_ref"]) == [10, 20]
+
+    item_no_df = pd.DataFrame(
+        [{"PO": "PO-1", "Item No": 30, "SKU": "MAT-DEMO-100", "Qty": 5, "UOM": "EA"}]
+    )
+    rep_item_no = validate_and_prepare_table(item_no_df, "ASN_LINES_RAW")
+    assert rep_item_no.is_valid is True
+    assert rep_item_no.mapped_columns["Item No"] == "po_line_number_ref"
+    assert int(rep_item_no.dataframe.iloc[0]["po_line_number_ref"]) == 30
+
+    api = create_app(data_dir=str(tmp_path), db_path=":memory:", demo_mode=False, shared=False)
+    with TestClient(api) as client:
+        assert (
+            client.post("/api/v1/ingest/ITEM_MASTER", files={"file": ("items.csv", item_csv, "text/csv")}).status_code
+            == 200
+        )
+        assert (
+            client.post("/api/v1/ingest/PURCHASE_ORDER_LINES", files={"file": ("po.csv", po_csv, "text/csv")}).status_code
+            == 200
+        )
+        assert (
+            client.post("/api/v1/ingest/ASN_LINES_RAW", files={"file": ("asn.csv", asn_csv, "text/csv")}).status_code
+            == 200
+        )
+        assert client.get("/api/v1/summary").status_code == 200
+
+        lineage_rows = api.state.client.conn.execute(
+            "SELECT po_number_ref, po_line_number_ref, resolved_part_num, harmonized_shipped_qty, canonical_uom "
+            "FROM tonoplast.vw_asn_harmonized_lineage ORDER BY po_line_number_ref"
+        ).fetchall()
+        assert lineage_rows == [
+            ("PO-DEMO-7710", 10, "MAT-DEMO-100", 250.0, "EA"),
+            ("PO-DEMO-7710", 20, "MAT-DEMO-200", 100.0, "KG"),
+        ]
+        po_rows = api.state.client.conn.execute(
+            "SELECT po_number, line_number, internal_part_num, ordered_qty, ordered_uom "
+            "FROM tonoplast.PURCHASE_ORDER_LINES ORDER BY line_number"
+        ).fetchall()
+        assert po_rows == [
+            ("PO-DEMO-7710", 10, "MAT-DEMO-100", 250.0, "EA"),
+            ("PO-DEMO-7710", 20, "MAT-DEMO-200", 100.0, "KG"),
+        ]
