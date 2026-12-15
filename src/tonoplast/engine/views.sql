@@ -585,6 +585,43 @@ WITH grn_by_po_line AS (
     WHERE COALESCE(legacy_etl_status, '') != 'HISTORICAL_ARCHIVE'
     GROUP BY po_number_ref, COALESCE(po_line_number_ref, 1)
 ),
+explicit_grn_named AS (
+    SELECT
+        UPPER(TRIM(CAST(po_number_ref AS VARCHAR))) AS po_key,
+        COALESCE(po_line_number_ref, 1) AS po_line_number_ref,
+        UPPER(TRIM(grn_number_ref)) AS grn_key,
+        MAX(grn_received_qty) AS grn_qty
+    FROM tonoplast.SUPPLIER_INVOICES
+    WHERE grn_received_qty IS NOT NULL
+      AND TRIM(COALESCE(grn_number_ref, '')) != ''
+    GROUP BY
+        UPPER(TRIM(CAST(po_number_ref AS VARCHAR))),
+        COALESCE(po_line_number_ref, 1),
+        UPPER(TRIM(grn_number_ref))
+),
+explicit_grn_by_po_line AS (
+    SELECT
+        po_key,
+        po_line_number_ref,
+        COALESCE(SUM(named_qty), MAX(blank_qty)) AS explicit_po_line_grn_qty
+    FROM (
+        SELECT po_key, po_line_number_ref, grn_qty AS named_qty, CAST(NULL AS DOUBLE) AS blank_qty
+        FROM explicit_grn_named
+        UNION ALL
+        SELECT
+            UPPER(TRIM(CAST(po_number_ref AS VARCHAR))) AS po_key,
+            COALESCE(po_line_number_ref, 1) AS po_line_number_ref,
+            CAST(NULL AS DOUBLE) AS named_qty,
+            MAX(grn_received_qty) AS blank_qty
+        FROM tonoplast.SUPPLIER_INVOICES
+        WHERE grn_received_qty IS NOT NULL
+          AND TRIM(COALESCE(grn_number_ref, '')) = ''
+        GROUP BY
+            UPPER(TRIM(CAST(po_number_ref AS VARCHAR))),
+            COALESCE(po_line_number_ref, 1)
+    ) combined
+    GROUP BY po_key, po_line_number_ref
+),
 po_chk_set AS (
     SELECT DISTINCT po_number
     FROM tonoplast.PURCHASE_ORDER_LINES
@@ -595,7 +632,7 @@ inv_prep AS (
         inv.invoice_number,
         inv.invoice_date,
         CASE
-            WHEN COALESCE(NULLIF(TRIM(inv.supplier_id), ''), 'UNSPECIFIED') = 'UNSPECIFIED'
+            WHEN UPPER(TRIM(COALESCE(inv.supplier_id, ''))) IN ('', 'UNSPECIFIED')
                  AND po.supplier_id IS NOT NULL
             THEN po.supplier_id
             ELSE COALESCE(NULLIF(TRIM(inv.supplier_id), ''), 'UNSPECIFIED')
@@ -631,8 +668,7 @@ inv_prep AS (
             END,
             2
         ) AS effective_billed_line_amount,
-        inv.grn_received_qty AS explicit_grn_received_qty,
-        COALESCE(inv.grn_received_qty, grn.harmonized_asn_received_qty, 0.0) AS effective_grn_received_qty,
+        COALESCE(exp.explicit_po_line_grn_qty, grn.harmonized_asn_received_qty, 0.0) AS effective_grn_received_qty,
         COALESCE(grn.matched_asn_count, 0) AS matched_asn_count,
         inv.invoice_status,
         inv.ingested_at
@@ -643,13 +679,22 @@ inv_prep AS (
         ON inv.po_number_ref = po.po_number
        AND COALESCE(inv.po_line_number_ref, 1) = po.line_number
     LEFT JOIN tonoplast.SUPPLIER_MASTER sup
-        ON COALESCE(NULLIF(NULLIF(TRIM(inv.supplier_id), ''), 'UNSPECIFIED'), po.supplier_id) = sup.supplier_id
+        ON CASE
+               WHEN UPPER(TRIM(COALESCE(inv.supplier_id, ''))) IN ('', 'UNSPECIFIED') THEN po.supplier_id
+               ELSE TRIM(inv.supplier_id)
+           END = sup.supplier_id
     LEFT JOIN grn_by_po_line grn
         ON inv.po_number_ref = grn.po_number_ref
        AND COALESCE(inv.po_line_number_ref, 1) = grn.po_line_number_ref
+    LEFT JOIN explicit_grn_by_po_line exp
+        ON UPPER(TRIM(CAST(inv.po_number_ref AS VARCHAR))) = exp.po_key
+       AND COALESCE(inv.po_line_number_ref, 1) = exp.po_line_number_ref
     LEFT JOIN tonoplast.SUPPLIER_CATALOG_CROSS_REF xref
         ON (
-            xref.supplier_id = COALESCE(NULLIF(NULLIF(TRIM(inv.supplier_id), ''), 'UNSPECIFIED'), po.supplier_id)
+            xref.supplier_id = CASE
+                WHEN UPPER(TRIM(COALESCE(inv.supplier_id, ''))) IN ('', 'UNSPECIFIED') THEN po.supplier_id
+                ELSE TRIM(inv.supplier_id)
+            END
             OR xref.supplier_id = 'GLOBAL'
         )
        AND REGEXP_REPLACE(UPPER(TRIM(COALESCE(inv.raw_supplier_sku, ''))), '[^A-Z0-9]', '', 'g') = xref.clean_supplier_part_num
@@ -660,7 +705,7 @@ inv_prep AS (
         po_chk.po_number, po.po_line_id, po.supplier_id, po.internal_part_num,
         po.ordered_qty, po.ordered_uom, po.unit_price,
         inv.billed_qty, inv.billed_uom, inv.billed_unit_price, inv.billed_line_amount,
-        inv.grn_received_qty, grn.harmonized_asn_received_qty, grn.matched_asn_numbers,
+        exp.explicit_po_line_grn_qty, grn.harmonized_asn_received_qty, grn.matched_asn_numbers,
         grn.matched_asn_count, inv.invoice_status, inv.ingested_at
 ),
 inv_harmonized AS (
@@ -719,7 +764,6 @@ inv_scored AS (
         ih.billed_qty,
         ih.billed_uom,
         ih.harmonized_billed_qty,
-        ih.explicit_grn_received_qty,
         ih.effective_grn_received_qty,
         ih.po_ordered_qty,
         ih.matched_asn_count,

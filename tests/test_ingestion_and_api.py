@@ -1029,6 +1029,34 @@ def test_issue23_cumulative_split_invoice_and_unspecified_supplier_resolution() 
                         "promised_delivery_date": "2026-10-12",
                         "po_line_status": "OPEN",
                     },
+                    # Line 5: no ASN rows; split invoices mixing explicit grn_received_qty=1000 + None on same GRN-1
+                    {
+                        "po_line_id": "PO-100-5",
+                        "po_number": "PO-100",
+                        "line_number": 5,
+                        "supplier_id": "SUP-1",
+                        "internal_part_num": "SKU-A",
+                        "ordered_qty": 1000.0,
+                        "ordered_uom": "EA",
+                        "unit_price": 50.0,
+                        "order_date": "2026-10-01",
+                        "promised_delivery_date": "2026-10-12",
+                        "po_line_status": "OPEN",
+                    },
+                    # Line 6: no ASN rows; two partial invoices citing distinct GRN receipts (GRN-A: 600 + GRN-B: 400)
+                    {
+                        "po_line_id": "PO-100-6",
+                        "po_number": "PO-100",
+                        "line_number": 6,
+                        "supplier_id": "SUP-1",
+                        "internal_part_num": "SKU-A",
+                        "ordered_qty": 1000.0,
+                        "ordered_uom": "EA",
+                        "unit_price": 50.0,
+                        "order_date": "2026-10-01",
+                        "promised_delivery_date": "2026-10-12",
+                        "po_line_status": "OPEN",
+                    },
                 ]
             ),
             persist_csv=False,
@@ -1192,6 +1220,61 @@ def test_issue23_cumulative_split_invoice_and_unspecified_supplier_resolution() 
                     "billed_uom": "EA",
                     "billed_unit_price": 50.0,
                 },
+                # Line 5: no ASN; explicit grn_received_qty=1000 on first invoice, None on second (same GRN-1)
+                {
+                    "invoice_line_id": "IL-12",
+                    "invoice_number": "INV-501",
+                    "invoice_date": "2026-10-13",
+                    "supplier_id": "unspecified",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 5,
+                    "grn_number_ref": "GRN-1",
+                    "grn_received_qty": 1000.0,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 600,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+                {
+                    "invoice_line_id": "IL-13",
+                    "invoice_number": "INV-502",
+                    "invoice_date": "2026-10-14",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 5,
+                    "grn_number_ref": "GRN-1",
+                    "grn_received_qty": None,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 400,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+                # Line 6: no ASN; two partial invoices citing distinct GRNs (GRN-A: 600 + GRN-B: 400 = 1000 EA)
+                {
+                    "invoice_line_id": "IL-14",
+                    "invoice_number": "INV-601",
+                    "invoice_date": "2026-10-13",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 6,
+                    "grn_number_ref": "GRN-A",
+                    "grn_received_qty": 600.0,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 600,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
+                {
+                    "invoice_line_id": "IL-15",
+                    "invoice_number": "INV-602",
+                    "invoice_date": "2026-10-14",
+                    "po_number_ref": "PO-100",
+                    "po_line_number_ref": 6,
+                    "grn_number_ref": "GRN-B",
+                    "grn_received_qty": 400.0,
+                    "raw_supplier_sku": "SKU-A",
+                    "billed_qty": 400,
+                    "billed_uom": "EA",
+                    "billed_unit_price": 50.0,
+                },
             ]
         )
         rep = validate_and_prepare_table(inv_raw, "SUPPLIER_INVOICES")
@@ -1242,5 +1325,26 @@ def test_issue23_cumulative_split_invoice_and_unspecified_supplier_resolution() 
         assert by_id["IL-10"]["ap_verdict"] == "UNMATCHED_PO"
         assert by_id["IL-11"]["ap_verdict"] == "UNMATCHED_PO"
         assert by_id["IL-11"]["supplier_name"] == "Bharat Forgings Ltd"
+
+        # Line 5: mixed explicit grn_received_qty=1000 + None on same GRN-1, plus lowercase 'unspecified'
+        assert by_id["IL-12"]["supplier_id"] == "SUP-1"
+        assert by_id["IL-12"]["supplier_name"] == "Acme Precision Castings"
+        assert by_id["IL-12"]["effective_grn_received_qty"] == 1000.0
+        assert by_id["IL-12"]["ap_verdict"] == "CLEAN_3WAY_MATCH"
+        assert by_id["IL-13"]["effective_grn_received_qty"] == 1000.0
+        assert by_id["IL-13"]["remaining_grn_qty"] == 400.0
+        assert by_id["IL-13"]["disputed_cash_amount"] == 0.0
+        assert by_id["IL-13"]["ap_verdict"] == "CLEAN_3WAY_MATCH"
+
+        # Line 6: distinct per-GRN explicit receipts (GRN-A: 600 + GRN-B: 400 = 1000 EA on 1000 EA PO)
+        assert by_id["IL-14"]["effective_grn_received_qty"] == 1000.0
+        assert by_id["IL-14"]["short_delivery_qty"] == 0.0
+        assert by_id["IL-14"]["disputed_cash_amount"] == 0.0
+        assert by_id["IL-14"]["ap_verdict"] == "CLEAN_3WAY_MATCH"
+        assert by_id["IL-15"]["effective_grn_received_qty"] == 1000.0
+        assert by_id["IL-15"]["remaining_grn_qty"] == 400.0
+        assert by_id["IL-15"]["short_delivery_qty"] == 0.0
+        assert by_id["IL-15"]["disputed_cash_amount"] == 0.0
+        assert by_id["IL-15"]["ap_verdict"] == "CLEAN_3WAY_MATCH"
     finally:
         c.close()
