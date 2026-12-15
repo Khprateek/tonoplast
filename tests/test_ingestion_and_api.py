@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from fastapi.testclient import TestClient
 import pandas as pd
+import pytest
 
 from tonoplast.api.server import create_app
 from tonoplast.engine import TonoplastClient, reset_shared_clients
@@ -20,6 +21,59 @@ from tonoplast.ingestion import (
     suggest_column_mapping,
     validate_and_prepare_table,
 )
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        "Order Reference,Vendor,Product,Product Qty,Product UoM,Unit Price,Scheduled Date",
+        "PO Reference,Supplier,Item Code,Product Qty,Purchase UOM,Unit Price,Required By",
+        "PO Reference,Supplier,Item Code,Product Qty,Stock UOM,Unit Price,Required By",
+    ],
+)
+def test_odoo_erpnext_purchase_order_headers(headers: str) -> None:
+    data = f"{headers}\nPO-DEMO-1,SUP-DEMO-9,PART-10,500,BOX,1.25,2026-10-20\n"
+    raw = load_tabular_file(data.encode(), filename="orders.csv")
+    mapped, _ = auto_map_columns(raw, "PURCHASE_ORDER_LINES")
+    assert list(mapped.columns) == [
+        "po_number", "supplier_id", "internal_part_num", "ordered_qty",
+        "ordered_uom", "unit_price", "promised_delivery_date",
+    ]
+    report = validate_and_prepare_table(raw, "PURCHASE_ORDER_LINES")
+    assert report.is_valid
+    row = report.dataframe.iloc[0]
+    assert (row["po_number"], row["supplier_id"], row["internal_part_num"]) == (
+        "PO-DEMO-1", "SUP-DEMO-9", "PART-10",
+    )
+    assert (row["ordered_qty"], row["ordered_uom"], row["unit_price"]) == (500, "BOX", 1.25)
+    assert pd.Timestamp(row["promised_delivery_date"]) == pd.Timestamp("2026-10-20")
+
+
+@pytest.mark.parametrize(
+    "part,physical,book",
+    [
+        ("Product", "On Hand Quantity", "Forecasted Quantity"),
+        ("Item Code", "Actual Qty", "Projected Qty"),
+        ("Item Code", "Balance Qty", "Available Quantity"),
+    ],
+)
+def test_odoo_erpnext_inventory_headers(part: str, physical: str, book: str) -> None:
+    buf = BytesIO()
+    pd.DataFrame([{part: "PART-10", physical: 25, book: 31, "Reserved Qty": 4}]).to_excel(
+        buf, index=False, engine="openpyxl"
+    )
+    raw = load_tabular_file(buf.getvalue(), filename="inventory.xlsx")
+    mapped, _ = auto_map_columns(raw, "WAREHOUSE_INVENTORY_LEDGER")
+    assert list(mapped.columns) == [
+        "internal_part_num", "wms_physical_counted_qty", "erp_system_on_hand_qty", "allocated_to_prod_qty",
+    ]
+    report = validate_and_prepare_table(raw, "WAREHOUSE_INVENTORY_LEDGER")
+    assert report.is_valid
+    row = report.dataframe.iloc[0]
+    assert row["internal_part_num"] == "PART-10"
+    assert row["wms_physical_counted_qty"] == 25
+    assert row["erp_system_on_hand_qty"] == 31
+    assert row["allocated_to_prod_qty"] == 4
 
 
 def test_csv_and_excel_ingestion_auto_mapping(tmp_path) -> None:
