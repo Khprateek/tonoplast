@@ -1322,3 +1322,78 @@ def test_netsuite_and_dynamics365_po_and_inventory_round_trip(tmp_path) -> None:
                 "Ordered": 300,
                 "Units": "BOX",
                 "Confirmed Delivery Date": "2026-11-18",
+            }
+        ]
+    ).to_excel(d365_po_buf, index=False, engine="openpyxl")
+    raw_d365_po = load_tabular_file(d365_po_buf.getvalue(), filename="d365_po.xlsx")
+    rep_d365_po = validate_and_prepare_table(raw_d365_po, "PURCHASE_ORDER_LINES")
+    assert rep_d365_po.is_valid is True
+    assert rep_d365_po.mapped_columns == {
+        "Purchase Order Number": "po_number",
+        "Supplier Account": "supplier_id",
+        "Item": "internal_part_num",
+        "Ordered": "ordered_qty",
+        "Units": "ordered_uom",
+        "Confirmed Delivery Date": "promised_delivery_date",
+    }
+
+    d365_inv_csv = (
+        b"Site,Bin Code,Item Number,Physical Inventory,Available Physical\n"
+        b"SITE-DAL-01,BIN-R04,PART-DEMO-22,450,410\n"
+    )
+    raw_d365_inv = load_tabular_file(d365_inv_csv, filename="d365_inventory.csv")
+    _, inv_rename = auto_map_columns(raw_d365_inv, "WAREHOUSE_INVENTORY_LEDGER")
+    assert inv_rename == {
+        "Site": "facility_code",
+        "Bin Code": "storage_bin_id",
+        "Item Number": "internal_part_num",
+        "Physical Inventory": "wms_physical_counted_qty",
+        "Available Physical": "erp_system_on_hand_qty",
+    }
+    rep_d365_inv = validate_and_prepare_table(raw_d365_inv, "WAREHOUSE_INVENTORY_LEDGER")
+    assert rep_d365_inv.is_valid is True
+    assert rep_d365_inv.dataframe.iloc[0]["facility_code"] == "SITE-DAL-01"
+    assert rep_d365_inv.dataframe.iloc[0]["storage_bin_id"] == "BIN-R04"
+    assert float(rep_d365_inv.dataframe.iloc[0]["wms_physical_counted_qty"]) == 450.0
+    assert float(rep_d365_inv.dataframe.iloc[0]["erp_system_on_hand_qty"]) == 410.0
+
+    ns_inv_df = pd.DataFrame(
+        [{"Location Code": "LOC-NS-2", "Bin Number": "B-12", "Item": "D365-ITEM-09", "Qty. on Hand": 85, "Total Available": 80}]
+    )
+    rep_ns_inv = validate_and_prepare_table(ns_inv_df, "WAREHOUSE_INVENTORY_LEDGER")
+    assert rep_ns_inv.is_valid is True
+    assert rep_ns_inv.mapped_columns == {
+        "Location Code": "facility_code",
+        "Bin Number": "storage_bin_id",
+        "Item": "internal_part_num",
+        "Qty. on Hand": "wms_physical_counted_qty",
+        "Total Available": "erp_system_on_hand_qty",
+    }
+
+    api = create_app(data_dir=str(tmp_path), db_path=":memory:", demo_mode=False, shared=False)
+    with TestClient(api) as client:
+        assert (
+            client.post(
+                "/api/v1/ingest/PURCHASE_ORDER_LINES",
+                files={"file": ("netsuite_po.csv", ns_po_csv, "text/csv")},
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/v1/ingest/WAREHOUSE_INVENTORY_LEDGER",
+                files={"file": ("d365_inventory.csv", d365_inv_csv, "text/csv")},
+            ).status_code
+            == 200
+        )
+        assert client.get("/api/v1/summary").status_code == 200
+        po_rows = api.state.client.conn.execute(
+            "SELECT po_number, line_number, supplier_id, internal_part_num, ordered_qty, ordered_uom "
+            "FROM tonoplast.PURCHASE_ORDER_LINES"
+        ).fetchall()
+        assert po_rows == [("PO-NS-9012", 1, "VEND-004", "PART-DEMO-22", 120.0, "EA")]
+        inv_rows = api.state.client.conn.execute(
+            "SELECT facility_code, storage_bin_id, internal_part_num, wms_physical_counted_qty, erp_system_on_hand_qty "
+            "FROM tonoplast.WAREHOUSE_INVENTORY_LEDGER"
+        ).fetchall()
+        assert inv_rows == [("SITE-DAL-01", "BIN-R04", "PART-DEMO-22", 450.0, 410.0)]
