@@ -403,7 +403,11 @@ class TonoplastClient:
             if audit_file.exists():
                 self.tables["AUDIT_LOG_LEDGER"] = pd.read_csv(
                     audit_file,
-                    dtype={"prev_hash": str, "sha256_hash": str, "asn_line_id": str, "event_id": str},
+                    dtype={ c: str
+                        for c in self._TABLE_COLUMNS["AUDIT_LOG_LEDGER"]
+                        if c != "normalized_qty"
+                    },
+                    keep_default_na=False,
                 )
             elif "AUDIT_LOG_LEDGER" not in self.tables:
                 self.tables["AUDIT_LOG_LEDGER"] = self._empty_audit_df()
