@@ -362,6 +362,64 @@ class TonoplastClient:
     def _empty_audit_df(cls) -> pd.DataFrame:
         return cls._empty_table_df("AUDIT_LOG_LEDGER")
 
+    _LEGACY_RENAMES: Dict[str, str] = {
+        "standard_cost_inr": "standard_cost",
+        "unit_price_inr": "unit_price",
+        "finished_unit_value_inr": "finished_unit_value",
+        "downtime_burn_rate_inr_hr": "downtime_burn_rate_hr",
+    }
+
+    # Non-text columns per table (DOUBLE / INTEGER / BOOLEAN in schema.sql).
+    _NUMERIC_COLUMNS: Dict[str, frozenset] = {
+        "SUPPLIER_MASTER": frozenset({"historical_otd_rate", "avg_lead_time_drift_days"}),
+        "ITEM_MASTER": frozenset({"standard_pack_size_ea", "unit_weight_kg", "standard_cost",
+                                  "safety_stock_qty", "planned_lead_time_days"}),
+        "BILL_OF_MATERIALS": frozenset({"qty_per_assembly", "scrap_allowance_pct", "bom_level"}),
+        "PRODUCTION_SCHEDULES": frozenset({"planned_output_units", "finished_unit_value",
+                                           "downtime_burn_rate_hr"}),
+        "WAREHOUSE_INVENTORY_LEDGER": frozenset({"erp_system_on_hand_qty", "wms_physical_counted_qty",
+                                                 "allocated_to_prod_qty", "quality_hold_qty"}),
+        "PURCHASE_ORDER_LINES": frozenset({"line_number", "ordered_qty", "unit_price"}),
+        "ASN_LINES_RAW": frozenset({"po_line_number_ref", "raw_shipped_qty"}),
+        "ASN_PLANNER_OVERRIDES": frozenset({"normalized_qty"}),
+        "SUPPLIER_CATALOG_CROSS_REF": frozenset({"mapping_confidence", "is_active"}),
+        "SUPPLIER_INVOICES": frozenset({"po_line_number_ref", "billed_qty", "billed_unit_price",
+                                        "billed_line_amount", "grn_received_qty"}),
+        "AUDIT_LOG_LEDGER": frozenset({"normalized_qty"}),
+    }
+
+    # DATE / TIMESTAMP columns: kept as text, but an empty value means "missing".
+    _TEMPORAL_COLUMNS: Dict[str, frozenset] = {
+        "PRODUCTION_SCHEDULES": frozenset({"scheduled_start_ts", "scheduled_end_ts"}),
+        "WAREHOUSE_INVENTORY_LEDGER": frozenset({"last_cycle_count_ts"}),
+        "PURCHASE_ORDER_LINES": frozenset({"order_date", "promised_delivery_date"}),
+        "ASN_LINES_RAW": frozenset({"ingested_at"}),
+        "ASN_PLANNER_OVERRIDES": frozenset({"normalized_eta_date", "resolved_at"}),
+        "SUPPLIER_CATALOG_CROSS_REF": frozenset({"effective_date"}),
+        "SUPPLIER_INVOICES": frozenset({"invoice_date", "ingested_at"}),
+    }
+
+    _NULL_TOKENS = ["", "NA", "N/A", "NaN", "nan", "NULL", "null", "None"]
+
+    @classmethod
+    def _read_persisted_csv(cls, fpath: Path, table_name: str) -> pd.DataFrame:
+        """Reload a persisted CSV: text columns stay exact (leading zeros, empty strings)."""
+        numeric = cls._NUMERIC_COLUMNS.get(table_name, frozenset())
+        temporal = cls._TEMPORAL_COLUMNS.get(table_name, frozenset())
+        dtype: Dict[str, Any] = {}
+        na_values: Dict[str, Any] = {}
+        for col in pd.read_csv(fpath, nrows=0).columns:
+            kind = cls._LEGACY_RENAMES.get(col, col)
+            if kind in numeric:
+                na_values[col] = cls._NULL_TOKENS
+            elif kind in temporal:
+                dtype[col] = str
+                na_values[col] = cls._NULL_TOKENS
+            else:  # text column: keep exactly as written
+                dtype[col] = str
+                na_values[col] = []
+        return pd.read_csv(fpath, dtype=dtype, na_values=na_values, keep_default_na=False)
+
     def ensure_data_loaded(self) -> Dict[str, pd.DataFrame]:
         """Loads tables from CSV or initializes either deterministic demo data or clean empty tables."""
         with _DUCKDB_LOCK:
@@ -381,19 +439,13 @@ class TonoplastClient:
                 else:
                     self.tables = {k: self.tables.get(k, self._empty_table_df(k)) for k in self.REQUIRED_TABLE_KEYS}
             else:
-                legacy_renames = {
-                    "standard_cost_inr": "standard_cost",
-                    "unit_price_inr": "unit_price",
-                    "finished_unit_value_inr": "finished_unit_value",
-                    "downtime_burn_rate_inr_hr": "downtime_burn_rate_hr",
-                }
                 for f in required_files:
                     t_name = f.replace(".csv", "").upper()
                     fpath = self.data_dir / f
                     if fpath.exists():
-                        loaded_df = pd.read_csv(fpath)
+                        loaded_df = self._read_persisted_csv(fpath, t_name)
                         loaded_df = loaded_df.rename(
-                            columns={k: v for k, v in legacy_renames.items() if k in loaded_df.columns and v not in loaded_df.columns}
+                            columns={k: v for k, v in self._LEGACY_RENAMES.items() if k in loaded_df.columns and v not in loaded_df.columns}
                         )
                         self.tables[t_name] = loaded_df
                     else:
@@ -401,14 +453,7 @@ class TonoplastClient:
 
             audit_file = self.data_dir / "audit_log_ledger.csv"
             if audit_file.exists():
-                self.tables["AUDIT_LOG_LEDGER"] = pd.read_csv(
-                    audit_file,
-                    dtype={ c: str
-                        for c in self._TABLE_COLUMNS["AUDIT_LOG_LEDGER"]
-                        if c != "normalized_qty"
-                    },
-                    keep_default_na=False,
-                )
+                self.tables["AUDIT_LOG_LEDGER"] = self._read_persisted_csv(audit_file, "AUDIT_LOG_LEDGER")
             elif "AUDIT_LOG_LEDGER" not in self.tables:
                 self.tables["AUDIT_LOG_LEDGER"] = self._empty_audit_df()
 
