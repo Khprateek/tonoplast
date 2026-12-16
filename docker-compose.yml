@@ -6,7 +6,6 @@ services:
     container_name: tonoplast-community
     restart: unless-stopped
     ports:
-      - "8501:8501"
       - "8000:8000"
     environment:
       - TONOPLAST_DB_PATH=/app/data/tonoplast_db.duckdb
@@ -14,9 +13,7 @@ services:
       - TONOPLAST_DEMO_MODE=false
       - DATA_OUTPUT_DIR=/app/data/raw
       - TONOPLAST_FACILITY_NAME=Plant-1 • Main Workspace
-      - STREAMLIT_SERVER_PORT=8501
-      - STREAMLIT_SERVER_ADDRESS=0.0.0.0
-      - STREAMLIT_SERVER_HEADLESS=true
+      - TONOPLAST_API_PORT=8000
     volumes:
       - tonoplast-data:/app/data
     healthcheck:

@@ -1,0 +1,128 @@
+version: 1
+name: community-reason-codes
+reason_codes:
+  DUPLICATE_PAYLOAD_SUPPRESSED:
+    category: triage
+    severity: info
+    description: Repeated EDI/ASN payload transmission suppressed to prevent double-counting inbound supply.
+    action_hint: Keep primary transmission and archive duplicate resend.
+  UNMATCHED_PO:
+    category: triage
+    severity: critical
+    description: Inbound ASN or supplier invoice references a PO number not found in PURCHASE_ORDER_LINES.
+    action_hint: Import missing PO export or verify vendor PO number reference before release.
+  SKU_REVIEW_REQUIRED:
+    category: triage
+    severity: warning
+    description: Supplier part number could not be deterministically linked or triggered revision/transposition guardrails.
+    action_hint: Confirm part cross-reference in SUPPLIER_CATALOG_CROSS_REF or approve manual override.
+  INVALID_OR_MISSING_ETA:
+    category: triage
+    severity: warning
+    description: Shipment dispatch lacks a valid parseable ETA date.
+    action_hint: Verify supplier regional date format (DD/MM/YYYY vs MM/DD/YYYY) and re-ingest.
+  CRITICAL_SHORT_SHIPMENT_EXPOSED:
+    category: triage
+    severity: critical
+    description: Harmonized inbound and warehouse supply leaves an unbuffered component deficit against scheduled BOM demand.
+    action_hint: Expedite shortfall quantity or rebalance assembly schedule.
+  FALSE_STARVATION_CLEARED_BY_UDF:
+    category: triage
+    severity: info
+    description: Legacy ERP flagged a shortage due to pack UOM or SKU drift, cleared after deterministic UOM/SKU harmonization.
+    action_hint: Approve harmonized receipt into ERP planning.
+  SHORT_AGAINST_PO:
+    category: triage
+    severity: warning
+    description: Harmonized shipped quantity is strictly below open PO ordered quantity.
+    action_hint: Follow up on backordered balance with vendor.
+  CLEAN_MATCH:
+    category: triage
+    severity: info
+    description: Exact SKU and canonical UOM match pending routine confirmation.
+    action_hint: Safe for straight-through receipt posting.
+  HARMONIZED_BUFFER_RESTORED:
+    category: triage
+    severity: info
+    description: Dispatch cleared with sufficient safety buffer after UOM or SKU normalization.
+    action_hint: Safe for routine receiving.
+  DUPLICATE_INVOICE:
+    category: ap
+    severity: critical
+    description: Duplicate vendor invoice line detected for the same invoice, PO, and SKU.
+    action_hint: Hold payment and reject duplicate vendor bill.
+  RATE_ABOVE_PO:
+    category: ap
+    severity: critical
+    description: Invoiced unit price exceeds contracted PO unit price after UOM normalization.
+    action_hint: Issue debit note or hold variance amount for buyer approval.
+  INVOICE_EXCEEDS_GRN:
+    category: ap
+    severity: critical
+    description: Billed quantity exceeds cumulative received GRN/ASN quantity on the PO line.
+    action_hint: Short-pay unreceived balance or verify missing GRN posting.
+  SHORT_DELIVERY_VARIANCE:
+    category: ap
+    severity: warning
+    description: Received GRN quantity is below PO ordered quantity while invoiced within GRN limits.
+    action_hint: Track remaining open PO quantity for backorder.
+  CLEAN_3WAY_MATCH:
+    category: ap
+    severity: info
+    description: Supplier invoice matches PO rate and GRN received quantity within tolerance.
+    action_hint: Release approved payable amount.
+  EXACT_MATCH:
+    category: sku_resolution
+    severity: info
+    description: Supplier SKU matches the canonical PO or item master part number verbatim.
+    action_hint: No manual review required.
+  REVISION_MISMATCH_SUSPECTED:
+    category: sku_resolution
+    severity: warning
+    description: Base SKU matches, but engineering revision suffix differs from the PO specification.
+    action_hint: Verify drawing revision compatibility before floor consumption.
+  NUMERIC_TRANSPOSITION_SUSPECTED:
+    category: sku_resolution
+    severity: warning
+    description: Adjacent numeric digits appear transposed relative to the target part number.
+    action_hint: Confirm exact part number with vendor to avoid wrong-part receipt.
+  HYPHEN_NORMALIZED:
+    category: sku_resolution
+    severity: info
+    description: Supplier SKU matched PO part number after stripping punctuation and separator differences.
+    action_hint: No manual review required.
+  VENDOR_PREFIX_STRIPPED:
+    category: sku_resolution
+    severity: info
+    description: Supplier SKU matched canonical part number after removing a vendor prefix.
+    action_hint: Optionally record alias in SUPPLIER_CATALOG_CROSS_REF.
+  VENDOR_CATALOG_ALIAS:
+    category: sku_resolution
+    severity: info
+    description: Supplier SKU resolved via SUPPLIER_CATALOG_CROSS_REF mapping.
+    action_hint: Maintained via catalog cross-reference table.
+  PO_TOKEN_SIMILARITY:
+    category: sku_resolution
+    severity: info
+    description: Supplier SKU matched PO part number via high token overlap without dimension conflict.
+    action_hint: Verify on first receipt if vendor part naming changed.
+  JARO_WINKLER_FUZZY:
+    category: sku_resolution
+    severity: info
+    description: High-confidence Jaro-Winkler similarity match without numeric transposition or dimension conflict.
+    action_hint: Optionally promote alias to SUPPLIER_CATALOG_CROSS_REF.
+  FUZZY_MATCH_REVIEW_BAND:
+    category: sku_resolution
+    severity: warning
+    description: Medium-confidence similarity match requiring operator sign-off before posting.
+    action_hint: Confirm canonical part number in the Triage Queue.
+  PO_LINEAGE_FALLBACK:
+    category: sku_resolution
+    severity: info
+    description: Resolved to the referenced PO line part number based on shared token or string lineage.
+    action_hint: Confirm vendor SKU alias on initial delivery.
+  UNRESOLVED:
+    category: sku_resolution
+    severity: critical
+    description: Supplier SKU could not be matched to any PO line or catalog alias.
+    action_hint: Add vendor SKU mapping to SUPPLIER_CATALOG_CROSS_REF.

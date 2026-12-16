@@ -28,6 +28,7 @@ body:
         - PRODUCTION_SCHEDULES
         - SUPPLIER_MASTER
         - SUPPLIER_CATALOG_CROSS_REF
+        - SUPPLIER_INVOICES
         - New Vertical Table / Pack
     validations:
       required: true
@@ -45,5 +46,6 @@ body:
     id: contributor_interest
     attributes:
       label: Contribution Status
+      description: Contributors who raise a valid adapter issue get top priority and will be assigned without question.
       options:
-        - label: I would like to submit a PR for this adapter in src/tonoplast/ingestion/loader.py
+        - label: I would like to submit a PR for this adapter in src/tonoplast/rules/ or src/tonoplast/ingestion/loader.py

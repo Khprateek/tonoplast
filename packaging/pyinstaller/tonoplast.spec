@@ -3,21 +3,27 @@
 
 from pathlib import Path
 import sys
+import tomllib
 from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 SPEC_DIR = Path(SPECPATH).resolve()
 REPO_ROOT = SPEC_DIR.parents[1]
 
+try:
+    APP_VERSION = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+except Exception:
+    APP_VERSION = "0.3.7"
+
 datas = [
     (str(REPO_ROOT / "src" / "tonoplast" / "engine" / "*.sql"), "tonoplast/engine"),
-    (str(REPO_ROOT / "src" / "tonoplast" / "app"), "tonoplast/app"),
+    (str(REPO_ROOT / "src" / "tonoplast" / "rules" / "*.yml"), "tonoplast/rules"),
+    (str(REPO_ROOT / "src" / "tonoplast" / "web_dist"), "tonoplast/web_dist"),
     (str(REPO_ROOT / "assets" / "logo.png"), "assets"),
     (str(REPO_ROOT / "assets" / "logo_white.png"), "assets"),
 ]
 binaries = []
 hiddenimports = [
     "tonoplast.api.server",
-    "tonoplast.app.app",
     "tonoplast.cli",
     "tonoplast.desktop.launcher",
     "uvicorn.logging",
@@ -27,7 +33,7 @@ hiddenimports = [
     "uvicorn.lifespan.on",
 ]
 
-for pkg in ("streamlit", "plotly", "duckdb", "altair", "pyarrow", "openpyxl", "webview"):
+for pkg in ("duckdb", "openpyxl", "webview", "clr_loader", "pythonnet", "certifi"):
     try:
         pkg_datas, pkg_bins, pkg_hidden = collect_all(pkg)
         datas.extend(pkg_datas)
@@ -46,8 +52,22 @@ if sys.platform == "win32" and logo_png.exists():
 
         ico_target = REPO_ROOT / "build" / "tonoplast.ico"
         ico_target.parent.mkdir(parents=True, exist_ok=True)
-        Image.open(logo_png).save(ico_target, format="ICO", sizes=[(256, 256), (128, 128), (64, 64), (32, 32), (16, 16)])
+        Image.open(logo_png).save(
+            ico_target,
+            format="ICO",
+            sizes=[(256, 256), (128, 128), (64, 64), (32, 32), (16, 16)],
+        )
         icon_file = str(ico_target)
+    except Exception:
+        icon_file = None
+elif sys.platform == "darwin" and logo_png.exists():
+    try:
+        from PIL import Image
+
+        icns_target = REPO_ROOT / "build" / "tonoplast.icns"
+        icns_target.parent.mkdir(parents=True, exist_ok=True)
+        Image.open(logo_png).save(icns_target, format="ICNS")
+        icon_file = str(icns_target)
     except Exception:
         icon_file = None
 
@@ -60,7 +80,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["pytest", "mkdocs", "twine"],
+    excludes=["pytest", "mkdocs", "twine", "streamlit", "plotly", "matplotlib", "pyarrow"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
@@ -103,3 +123,15 @@ coll = COLLECT(
     upx_exclude=[],
     name="Tonoplast",
 )
+
+if sys.platform == "darwin":
+    app = BUNDLE(
+        coll,
+        name="Tonoplast.app",
+        icon=icon_file,
+        bundle_identifier="io.tonoplast.desktop",
+        info_plist={
+            "CFBundleShortVersionString": APP_VERSION,
+            "NSHighResolutionCapable": True,
+        },
+    )

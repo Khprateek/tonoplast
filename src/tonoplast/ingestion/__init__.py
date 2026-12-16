@@ -5,8 +5,10 @@ from tonoplast.ingestion.loader import (
     TABLE_DESCRIPTIONS,
     TABLE_SCHEMAS,
     TEMPLATE_TABLE_ORDER,
+    UNMAPPED_COLUMN_LABEL,
     IngestionReport,
     auto_map_columns,
+    build_interactive_explicit_mapping,
     build_mapping_profile,
     export_all_templates_xlsx,
     export_table_template,
@@ -20,14 +22,28 @@ from tonoplast.ingestion.loader import (
     suggest_column_mapping,
     validate_and_prepare_table,
 )
+from tonoplast.ingestion.rule_packs import (
+    ReasonCodeSpec,
+    RulePack,
+    apply_rule_pack,
+    load_bundled_rule_packs,
+    load_env_rule_packs,
+    load_rule_pack,
+    load_rule_packs,
+)
 
 __all__ = [
     "STOCK_BUCKET_MODES",
     "TABLE_DESCRIPTIONS",
     "TABLE_SCHEMAS",
     "TEMPLATE_TABLE_ORDER",
+    "UNMAPPED_COLUMN_LABEL",
     "IngestionReport",
+    "ReasonCodeSpec",
+    "RulePack",
+    "apply_rule_pack",
     "auto_map_columns",
+    "build_interactive_explicit_mapping",
     "build_mapping_profile",
     "export_all_templates_xlsx",
     "export_table_template",
@@ -35,9 +51,15 @@ __all__ = [
     "get_template_columns",
     "get_template_dataframe",
     "list_excel_sheets",
+    "load_bundled_rule_packs",
+    "load_env_rule_packs",
+    "load_rule_pack",
+    "load_rule_packs",
     "load_tabular_file",
     "normalize_stock_bucket_mode",
     "parse_mapping_profile",
     "suggest_column_mapping",
     "validate_and_prepare_table",
 ]
+
+load_env_rule_packs()

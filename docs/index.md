@@ -19,7 +19,7 @@ Powered by embedded **DuckDB** columnar SQL, deterministic Python UOM/SKU/date h
 
 ## Live Preview
 
-### Reconciliation Queue (`:8501`)
+### Reconciliation Queue (`:8000`)
 Surfaces unmatched purchase orders, SKU/UOM conversions, short shipments, and duplicate notices alongside physical warehouse True ATP and BOM shortages:
 
 ![Tonoplast Operational Reconciliation Queue](assets/screenshots/cockpit-triage.png)
@@ -34,7 +34,7 @@ Download the currency-neutral 6-sheet audit pack (`Executive_Summary`, `ASN_Reco
 ## 2-Minute Quickstart
 
 ```bash
-# Run with Docker Compose (Cockpit UI on :8501, Swagger API on :8000/docs)
+# Run with Docker Compose (Cockpit UI on :8000, Swagger API on :8000/docs)
 docker compose up -d
 
 # Or pull the prebuilt image from GitHub Container Registry

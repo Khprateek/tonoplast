@@ -6,22 +6,22 @@ const methods = [
     id: 'cli',
     label: `Python CLI (v${SITE.version})`,
     badge: 'Live on PyPI',
-    description: 'Runs locally via embedded DuckDB, FastAPI REST API (:8000), and the interactive Cockpit UI (:8501). Requires Python 3.11+.',
+    description: 'Runs locally via embedded DuckDB, FastAPI REST API, and the React Cockpit UI on one local port (:8000). Requires Python 3.11+.',
     commands: `pip install tonoplast==${SITE.version}\n\n# Start local empty workspace for your own spreadsheets\ntonoplast serve\n\n# Or reproduce benchmark metrics headlessly in JSON + 6-sheet Excel\ntonoplast audit --demo --json`,
   },
   {
     id: 'docker',
     label: 'Docker / GHCR',
     badge: 'Self-Host Ready',
-    description: 'Single container bundling FastAPI + Cockpit UI with persistent volume mounts and empty production boot defaults.',
-    commands: `docker pull ghcr.io/tonoplast-labs/tonoplast:latest\n\ndocker run --rm -p 8501:8501 -p 8000:8000 \\\n  -e TONOPLAST_DEMO_MODE=false \\\n  -v "$(pwd)/tonoplast-data:/app/data" \\\n  ghcr.io/tonoplast-labs/tonoplast:latest`,
+    description: 'Single container bundling FastAPI + React Cockpit UI with persistent volume mounts and empty production boot defaults.',
+    commands: `docker pull ghcr.io/tonoplast-labs/tonoplast:latest\n\ndocker run --rm -p 8000:8000 \\\n  -e TONOPLAST_DEMO_MODE=false \\\n  -v "$(pwd)/tonoplast-data:/app/data" \\\n  ghcr.io/tonoplast-labs/tonoplast:latest`,
   },
   {
     id: 'desktop',
     label: 'Desktop App (Win / Mac)',
-    badge: `v${SITE.version} Release`,
-    description: 'Launch Tonoplast in a native local desktop window with persistent plant workspaces via pip install "tonoplast[desktop]", or download the compiled desktop archive from GitHub Releases.',
-    commands: `# Run native desktop window via Python extra:\npip install "tonoplast[desktop]"\ntonoplast desktop\n\n# Compiled Windows (.zip) & macOS (.tar.gz) desktop archives:\n# ${SITE.links.releases}`,
+    badge: `v${SITE.version} Ready`,
+    description: 'Download the 1-click Desktop Installer (no Python or admin rights required on Windows, with built-in SHA-256 verified updates), or run via Python with pip install "tonoplast[desktop]".',
+    commands: `# Direct 1-Click Desktop Installers (hosted on GitHub Releases CDN):\n# Windows (.exe): ${SITE.links.desktopWindows}\n# macOS (.dmg):   ${SITE.links.desktopMacos}\n# Portable (.zip): ${SITE.links.desktopWindowsPortable}\n\n# Or launch native desktop window via Python extra:\npip install "tonoplast[desktop]"\ntonoplast desktop`,
   },
   {
     id: 'source',
@@ -48,9 +48,7 @@ const methods = [
         }`}
       >
         <span>{method.label}</span>
-        <span class={`rounded px-1.5 py-0.5 text-[10px] font-mono ${
-          method.id === 'desktop' ? 'bg-warning-soft text-warning' : 'bg-sage-soft text-forest'
-        }`}>
+        <span class="rounded px-1.5 py-0.5 text-[10px] font-mono bg-sage-soft text-forest">
           {method.badge}
         </span>
       </button>
@@ -62,14 +60,20 @@ const methods = [
       <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <p class="text-sm text-moss leading-relaxed max-w-2xl">{method.description}</p>
         {method.id === 'desktop' ? (
-          <a
-            href={SITE.links.releases}
-            target="_blank"
-            rel="noopener noreferrer"
-            class="shrink-0 inline-flex items-center justify-center rounded-lg border border-border bg-ivory px-3.5 py-2 text-xs font-semibold text-ink hover:border-forest transition-colors"
-          >
-            Watch GitHub Releases &rarr;
-          </a>
+          <div class="flex flex-wrap gap-2 shrink-0">
+            <a
+              href={SITE.links.desktopWindows}
+              class="inline-flex items-center justify-center rounded-lg bg-forest px-3.5 py-2 text-xs font-semibold text-white hover:bg-canopy transition-colors"
+            >
+              Download Windows v{SITE.version} (.exe)
+            </a>
+            <a
+              href={SITE.links.desktopMacos}
+              class="inline-flex items-center justify-center rounded-lg border border-border bg-ivory px-3.5 py-2 text-xs font-semibold text-ink hover:border-forest transition-colors"
+            >
+              Download macOS v{SITE.version} (.dmg)
+            </a>
+          </div>
         ) : (
           <button
             type="button"

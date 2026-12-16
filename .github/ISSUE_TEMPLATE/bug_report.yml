@@ -31,8 +31,9 @@ body:
       label: Runtime Environment
       options:
         - Docker Compose (tonoplast-community)
-        - Local Python (scripts/entrypoint.py)
-        - Local Python (streamlit / uvicorn separately)
+        - Local Python (tonoplast serve / scripts/entrypoint.py)
+        - Desktop App (tonoplast desktop / installer)
+        - Frontend Dev Server (Vite + FastAPI)
         - pytest / CI
     validations:
       required: true
@@ -40,9 +41,16 @@ body:
     id: version
     attributes:
       label: Commit SHA / Release Version
-      placeholder: "e.g., main @ dc07b6d or v0.1.0"
+      placeholder: "e.g., main @ 61860fc or v0.3.7"
   - type: textarea
     id: logs
     attributes:
       label: Relevant Logs or Traceback
       render: text
+  - type: checkboxes
+    id: contributor_interest
+    attributes:
+      label: Contribution Status
+      description: Contributors who raise a valid issue get top priority and will be assigned without question.
+      options:
+        - label: I would like to work on fixing this issue and submit a PR

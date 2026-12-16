@@ -1,0 +1,15 @@
+version: 1
+name: sap-mb52-me2n
+column_aliases:
+  ITEM_MASTER:
+    internal_part_num: ["material_code", "material", "item_code"]
+    part_description: ["material_desc"]
+  PURCHASE_ORDER_LINES:
+    po_number: ["purchasing_document"]
+    internal_part_num: ["material_code", "material"]
+    ordered_qty: ["open_quantity", "quantity_ordered"]
+  WAREHOUSE_INVENTORY_LEDGER:
+    storage_bin_id: ["storage_location"]
+    internal_part_num: ["material_code", "material"]
+    wms_physical_counted_qty: ["unrestricted"]
+    quality_hold_qty: ["in_quality_insp"]

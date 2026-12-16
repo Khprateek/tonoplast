@@ -10,6 +10,11 @@ from pathlib import Path
 import re
 from typing import Any, Dict, Set, Tuple
 
+import yaml
+
+from tonoplast.engine.paths import resolve_rules_dir
+from tonoplast.engine.rule_schema import RulePack
+
 
 def load_supplier_catalog_cross_ref(
     source: str | Path | Any = None,
@@ -86,76 +91,35 @@ def build_ngram_inverted_index(catalog: Dict[str, str]) -> Dict[str, Set[str]]:
 _ALIAS_NGRAM_INDEX: Dict[str, Set[str]] = build_ngram_inverted_index(KNOWN_SUPPLIER_SKU_ALIASES)
 
 
-UOM_SYNONYM_MAP: Dict[str, str] = {
-    "KGS": "KG",
-    "KILOGRAM": "KG",
-    "KILOGRAMS": "KG",
-    "GMS": "G",
-    "GM": "G",
-    "GRAM": "G",
-    "GRAMS": "G",
-    "MTRS": "MTR",
-    "METER": "MTR",
-    "METERS": "MTR",
-    "METRE": "MTR",
-    "METRES": "MTR",
-    "M": "MTR",
-    "LTRS": "LTR",
-    "L": "LTR",
-    "LITER": "LTR",
-    "LITRE": "LTR",
-    "LITERS": "LTR",
-    "LITRES": "LTR",
-    "TON": "MT",
-    "TONNE": "MT",
-    "TONNES": "MT",
-    "METRIC TON": "MT",
-    "METRIC TONNE": "MT",
-    "SET": "EA",
-    "SETS": "EA",
-    "PCS": "EA",
-    "PIECE": "EA",
-    "PIECES": "EA",
-    "NOS": "EA",
-    "NO": "EA",
-    "UNITS": "EA",
-    "UNIT": "EA",
-    "EACH": "EA",
-    "LBS": "LB",
-    "POUND": "LB",
-    "POUNDS": "LB",
-    "MILLILITER": "ML",
-    "MILLILITERS": "ML",
-    "MILLIMETER": "MM",
-    "MILLIMETERS": "MM",
-    # Canonical tokens (CASE, CTN, PKT, PK, BOX, BAG, DZN, GROSS, PAIR, TH, ...)
-    # need no identity entry: normalize_uom_quantity falls back to the token itself.
-    "DOZ": "DZN",
-    "DOZEN": "DZN",
-    "GRS": "GROSS",
-    "PR": "PAIR",
-    "PRS": "PAIR",
-    "PAIRS": "PAIR",
-    "THOUSAND": "TH",
-    "CASES": "CASE",
-    "CS": "CASE",
-    "CTNS": "CTN",
-    "CARTON": "CTN",
-    "CARTONS": "CTN",
-    "PKTS": "PKT",
-    "PACKET": "PKT",
-    "PACKETS": "PKT",
-    "PKG": "PK",
-    "PKGS": "PK",
-    "PKS": "PK",
-    "PLT": "PALLET",
-    "PALLETS": "PALLET",
-    "BX": "BOX",
-    "BOXES": "BOX",
-    "BAGS": "BAG",
-    "CRATES": "CRATE",
-    "PACKS": "PACK",
-}
+def _load_bundled_engine_rules() -> Tuple[Dict[str, str], Dict[str, Dict[str, str]]]:
+    """Load bundled UOM synonyms and mismatch reason-code taxonomies from YAML rule packs."""
+    uoms: Dict[str, str] = {}
+    reasons: Dict[str, Dict[str, str]] = {}
+    rules_dir = resolve_rules_dir()
+    if not rules_dir.is_dir():
+        return uoms, reasons
+    for path in sorted([*rules_dir.glob("*.yml"), *rules_dir.glob("*.yaml")]):
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        if not data.get("uom_synonyms") and not data.get("reason_codes"):
+            continue
+        pack = RulePack.model_validate(
+            {
+                "version": data.get("version", 1),
+                "name": data.get("name", path.stem),
+                "uom_synonyms": data.get("uom_synonyms", {}),
+                "reason_codes": data.get("reason_codes", {}),
+            }
+        )
+        for raw, target in pack.uom_synonyms.items():
+            uoms.setdefault(raw, target)
+        for code, spec in pack.reason_codes.items():
+            reasons.setdefault(code, spec.model_dump())
+    return uoms, reasons
+
+
+# Populated at import time from src/tonoplast/rules/ (10_uom_synonyms.yml, 20_reason_codes.yml);
+# canonical tokens (CASE, CTN, PKT, ...) need no entry because normalize_uom_quantity falls back directly.
+UOM_SYNONYM_MAP, REASON_CODE_TAXONOMY = _load_bundled_engine_rules()
 
 
 def normalize_uom_quantity(

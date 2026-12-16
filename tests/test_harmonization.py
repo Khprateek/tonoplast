@@ -13,6 +13,7 @@ from tonoplast.engine import (
     domain_config,
 )
 from tonoplast.engine.harmonizer import (
+    REASON_CODE_TAXONOMY,
     UOM_SYNONYM_MAP,
     build_ngram_inverted_index,
     extract_adaptive_ngrams,
@@ -666,4 +667,18 @@ def test_catalog_and_schema_same_name_qualification(tmp_path) -> None:
     assert client.sql_schema == "tonoplast"
     marts = client.compute_analytical_marts()
     assert marts["financial_roi_mart"]["net_exposure"] == pytest.approx(52_905_000.0, abs=0.01)
+    client.close()
+
+
+def test_bundled_uom_and_reason_code_taxonomy_cover_marts(tmp_path) -> None:
+    """Verifies bundled YAML UOM synonyms and mismatch reason-code taxonomies cover live DuckDB verdicts."""
+    assert UOM_SYNONYM_MAP["NO"] == "EA"
+    assert normalize_uom_quantity(5, "PCS", "EA") == 5.0
+
+    client = TonoplastClient(data_dir=str(tmp_path))
+    marts = client.compute_analytical_marts()
+    for verdict in set(marts["triage_queue"]["operational_verdict"].dropna().astype(str)):
+        assert verdict in REASON_CODE_TAXONOMY
+    for ap_verdict in set(marts["ap_reconciliation_mart"]["ap_verdict"].dropna().astype(str)):
+        assert ap_verdict in REASON_CODE_TAXONOMY
     client.close()

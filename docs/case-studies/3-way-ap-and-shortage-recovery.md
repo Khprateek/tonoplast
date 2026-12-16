@@ -77,6 +77,6 @@ tonoplast audit --demo --out tonoplast_case_study_pack.xlsx --json
 tonoplast serve --demo
 ```
 
-- Open **Tab 6 (`6. 3-Way AP Audit`)** at `http://localhost:8501` to inspect every blocked invoice, filter disputed lines, and export `tonoplast_ap_dispute_pack.csv`.
+- Open **Tab 6 (`6. 3-Way AP Audit`)** at `http://localhost:8000` to inspect every blocked invoice, filter disputed lines, and export `tonoplast_ap_discrepancies.csv`.
 - Query the REST API at `http://localhost:8000/api/v1/ap-discrepancies?flagged_only=true`.
 - To audit **your own** ERP spreadsheets (SAP MB52/ME2N/MIRO, TallyPrime, Zoho, or custom CSV/XLSX), open **Tab 3 (`3. Import & Templates`)**, upload any sheet, and map custom columns interactively without touching Python.

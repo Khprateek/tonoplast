@@ -1,9 +1,10 @@
 """
-Tonoplast Community REST API (FastAPI + OpenAPI/Swagger).
+Tonoplast Community REST API (FastAPI + OpenAPI/Swagger + Embedded SPA Host).
 
 Provides HTTP/JSON endpoints for inbound ASN harmonization, CSV/Excel ingestion,
 True ATP inventory reconciliation, multi-level BOM starvation risk, what-if
-simulations, planner override commits/rollbacks, and audit verification.
+simulations, planner override commits/rollbacks, read-only SQL inspection, and
+audit verification.
 """
 
 from __future__ import annotations
@@ -11,28 +12,57 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, FastAPI, File, Form, HTTPException, Query, Request, Response, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+import pandas as pd
 from pydantic import BaseModel, Field
 
-from tonoplast.engine import DatabaseWriteError, TonoplastClient, get_shared_client
+from tonoplast.desktop.updater import (
+    check_for_desktop_update,
+    download_and_launch_update,
+    get_current_version,
+)
+from tonoplast.desktop.workspaces import (
+    create_workspace,
+    get_active_workspace_slug,
+    list_workspaces,
+    set_active_workspace_slug,
+)
+from tonoplast.engine import DatabaseWriteError, TonoplastClient, get_shared_client, reset_shared_clients
+from tonoplast.engine.domain_config import WorkspaceConfig, parse_bool_env
 from tonoplast.engine.harmonizer import (
     normalize_uom_quantity,
     parse_asn_date,
     resolve_supplier_sku,
 )
+from tonoplast.engine.paths import resolve_web_dist_dir
 from tonoplast.ingestion import (
+    STOCK_BUCKET_MODES,
+    TABLE_DESCRIPTIONS,
     TABLE_SCHEMAS,
+    TEMPLATE_TABLE_ORDER,
     export_all_templates_xlsx,
     export_table_template,
+    get_all_canonical_columns,
+    list_excel_sheets,
     load_tabular_file,
     normalize_stock_bucket_mode,
     parse_mapping_profile,
+    suggest_column_mapping,
     validate_and_prepare_table,
 )
 
 _DEFAULT_MAX_UPLOAD_MB = 25.0
+_READONLY_SQL_RE = re.compile(r"^\s*(SELECT|WITH|DESCRIBE|SHOW|EXPLAIN)\b", re.IGNORECASE)
+_WRITE_SQL_KEYWORDS_RE = re.compile(
+    r"\b(INSERT|UPDATE|DELETE|DROP|ALTER|CREATE|REPLACE|TRUNCATE|ATTACH|DETACH|COPY|PRAGMA|SET)\b",
+    re.IGNORECASE,
+)
 
 
 def _resolve_max_upload_bytes(max_upload_mb: float | None = None) -> tuple[int, float]:
@@ -76,6 +106,36 @@ async def _read_bounded_upload(file: UploadFile, max_bytes: int, max_mb: float) 
     return b"".join(chunks)
 
 
+def _pick_default_sheet(sheets: List[str], target_table: str) -> str | int:
+    if not sheets:
+        return 0
+    target_lower = target_table.strip().lower()
+    for name in sheets:
+        if name.strip().lower() == target_lower:
+            return name
+    for name in sheets:
+        if not name.strip().upper().startswith("00_UPLOAD_GUIDE"):
+            return name
+    return sheets[0]
+
+
+def _extract_sample_values(df: pd.DataFrame, limit: int = 2) -> Dict[str, str]:
+    samples: Dict[str, str] = {}
+    for col in df.columns:
+        values: List[str] = []
+        for raw_val in df[col].tolist():
+            if raw_val is None or pd.isna(raw_val):
+                continue
+            text = str(raw_val).strip()
+            if not text or text.lower() in {"nan", "none", "nat"}:
+                continue
+            values.append(text[:36])
+            if len(values) >= limit:
+                break
+        samples[str(col)] = f"e.g. {', '.join(values)}" if values else "(blank values)"
+    return samples
+
+
 class SimulationRequest(BaseModel):
     transit_delay_days: int = Field(0, ge=0, le=30)
     quarantine_defect_pct: float = Field(0.0, ge=0.0, le=1.0)
@@ -104,6 +164,16 @@ class HarmonizeCheckRequest(BaseModel):
     supplier_date_fmt: str = "YYYY-MM-DD"
 
 
+class SqlQueryRequest(BaseModel):
+    query: str
+    limit: int = Field(250, ge=1, le=500)
+
+
+class WorkspaceSwitchRequest(BaseModel):
+    workspace: str
+    create: bool = False
+
+
 def _df_records(df: Any) -> List[Dict[str, Any]]:
     if df is None or len(df) == 0:
         return []
@@ -128,7 +198,7 @@ def create_app(
             "Open-source inbound supplier reconciliation, SKU/UOM harmonization, "
             "True ATP inventory, and BOM shortage-risk API."
         ),
-        version="0.3.0",
+        version="0.3.3",
         docs_url="/docs",
         redoc_url="/redoc",
     )
@@ -153,10 +223,13 @@ def create_app(
         else ((data_dir is None and db_path is None) or resolved_db != ":memory:")
     )
     if use_shared:
-        client = get_shared_client(data_dir=resolved_dir, db_path=resolved_db, demo_mode=demo_mode)
+        initial_client = get_shared_client(data_dir=resolved_dir, db_path=resolved_db, demo_mode=demo_mode)
     else:
-        client = TonoplastClient(data_dir=resolved_dir, db_path=resolved_db, demo_mode=demo_mode)
-    api.state.client = client
+        initial_client = TonoplastClient(data_dir=resolved_dir, db_path=resolved_db, demo_mode=demo_mode)
+    api.state.client = initial_client
+
+    def active_client() -> TonoplastClient:
+        return api.state.client
 
     configured_api_key = (api_key if api_key is not None else os.getenv("TONOPLAST_API_KEY", "")).strip()
     max_upload_bytes, resolved_upload_mb = _resolve_max_upload_bytes(max_upload_mb)
@@ -173,8 +246,9 @@ def create_app(
             )
 
     def require_write_access() -> None:
-        tenant = client.plugins.auth_provider.current_tenant()
-        if not client.plugins.auth_provider.can_approve_override(tenant):
+        c = active_client()
+        tenant = c.plugins.auth_provider.current_tenant()
+        if not c.plugins.auth_provider.can_approve_override(tenant):
             raise HTTPException(
                 status_code=403,
                 detail=f"User '{tenant.user_id}' lacks write permission for workspace mutations.",
@@ -182,31 +256,187 @@ def create_app(
 
     @api.get("/health", tags=["System"])
     def health() -> Dict[str, Any]:
-        client._ensure_ready()
+        c = active_client()
+        c._ensure_ready()
         return {
             "status": "ok",
-            "engine_mode": client.mode,
-            "schema": client.schema,
-            "session_id": client.session_id,
-            "demo_mode": client.demo_mode,
-            "state_version": client.state_version,
-            "db_path": client.db_path,
+            "engine_mode": c.mode,
+            "schema": c.schema,
+            "session_id": c.session_id,
+            "demo_mode": c.demo_mode,
+            "state_version": c.state_version,
+            "db_path": c.db_path,
             "api_key_enabled": bool(configured_api_key),
             "max_upload_mb": resolved_upload_mb,
-            "discovered_plugins": list(client.plugins.discovered_plugins),
-            "connectors": sorted(client.plugins.connectors.keys()),
+            "discovered_plugins": list(c.plugins.discovered_plugins),
+            "connectors": sorted(c.plugins.connectors.keys()),
         }
 
     v1 = APIRouter(prefix="/api/v1", dependencies=[Depends(verify_api_key)])
 
+    @v1.get("/workspace/config", tags=["System"])
+    def get_workspace_config() -> Dict[str, Any]:
+        c = active_client()
+        c._ensure_ready()
+        ws = WorkspaceConfig.from_env()
+        desktop_mode = parse_bool_env(os.getenv("TONOPLAST_DESKTOP_MODE"), default=False)
+        workspaces_list = (
+            [
+                {
+                    "slug": item.slug,
+                    "display_name": item.display_name,
+                    "raw_dir": str(item.raw_dir),
+                    "db_path": str(item.db_path),
+                }
+                for item in list_workspaces()
+            ]
+            if desktop_mode
+            else []
+        )
+        return {
+            "facility_name": ws.facility_name,
+            "planner_role": ws.planner_role,
+            "currency_code": ws.currency_code,
+            "currency_symbol": ws.currency_symbol,
+            "timezone": ws.timezone,
+            "number_format": ws.number_format,
+            "planning_horizon_hours": ws.planning_horizon_hours,
+            "demo_mode": c.demo_mode,
+            "db_path": c.db_path,
+            "schema": c.sql_schema,
+            "desktop_mode": desktop_mode,
+            "app_version": get_current_version(),
+            "active_workspace_slug": get_active_workspace_slug() if desktop_mode else None,
+            "workspaces": workspaces_list,
+        }
+
+    @v1.get("/desktop/update-check", tags=["System"])
+    def desktop_update_check() -> Dict[str, Any]:
+        return check_for_desktop_update()
+
+    @v1.post("/desktop/update-apply", tags=["System"])
+    def desktop_update_apply(_: None = Depends(require_write_access)) -> Dict[str, Any]:
+        if not parse_bool_env(os.getenv("TONOPLAST_DESKTOP_MODE"), default=False):
+            raise HTTPException(
+                status_code=400,
+                detail="In-app desktop updates are only available in Tonoplast Desktop mode.",
+            )
+        try:
+            return download_and_launch_update()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @v1.post("/workspace/switch", tags=["System"])
+    def switch_workspace(
+        req: WorkspaceSwitchRequest,
+        _: None = Depends(require_write_access),
+    ) -> Dict[str, Any]:
+        name = (req.workspace or "").strip()
+        if not name:
+            raise HTTPException(status_code=400, detail="Workspace name must not be empty.")
+        if req.create:
+            target = create_workspace(name)
+        else:
+            existing = {w.slug: w for w in list_workspaces()}
+            from tonoplast.desktop.workspaces import sanitize_workspace_slug
+
+            slug = sanitize_workspace_slug(name)
+            if slug not in existing:
+                raise HTTPException(status_code=404, detail=f"Workspace '{name}' not found.")
+            target = existing[slug]
+
+        set_active_workspace_slug(target.slug)
+        os.environ["DATA_OUTPUT_DIR"] = str(target.raw_dir)
+        os.environ["TONOPLAST_DB_PATH"] = str(target.db_path)
+        os.environ["TONOPLAST_FACILITY_NAME"] = target.display_name
+        os.environ["TONOPLAST_DEMO_MODE"] = "false"
+        reset_shared_clients()
+        new_client = get_shared_client(
+            data_dir=str(target.raw_dir),
+            db_path=str(target.db_path),
+            demo_mode=False,
+        )
+        new_client.bootstrap_schema_and_data()
+        api.state.client = new_client
+        return {
+            "status": "switched",
+            "slug": target.slug,
+            "display_name": target.display_name,
+            "db_path": str(target.db_path),
+            "state_version": new_client.state_version,
+        }
+
+    @v1.get("/schemas", tags=["Ingestion"])
+    def get_schemas_metadata() -> Dict[str, Any]:
+        c = active_client()
+        schema_name = c.sql_schema
+        tables = []
+        for t in TEMPLATE_TABLE_ORDER:
+            spec = TABLE_SCHEMAS[t]
+            tables.append(
+                {
+                    "table_name": t,
+                    "description": TABLE_DESCRIPTIONS.get(t, ""),
+                    "required_columns": list(spec["required"]),
+                    "all_columns": get_all_canonical_columns(t),
+                    "optional_columns": [col for col in get_all_canonical_columns(t) if col not in spec["required"]],
+                }
+            )
+        return {
+            "schema": schema_name,
+            "stock_bucket_modes": STOCK_BUCKET_MODES,
+            "tables": tables,
+            "views": [
+                f"{schema_name}.vw_triage_dispatch_queue",
+                f"{schema_name}.vw_ap_three_way_reconciliation",
+                f"{schema_name}.vw_inventory_true_atp",
+                f"{schema_name}.vw_bom_line_starvation_risk",
+                f"{schema_name}.vw_exposure_summary",
+            ],
+        }
+
     @v1.get("/summary", tags=["Analytics"])
     def get_summary() -> Dict[str, Any]:
-        marts = client.compute_analytical_marts()
+        c = active_client()
+        marts = c.compute_analytical_marts()
+        bom_df = marts.get("bom_risk_mart")
+        inv_df = marts.get("inventory_mart")
+        sched_df = c.tables.get("PRODUCTION_SCHEDULES")
+
+        total_lines = (
+            int(bom_df["assembly_line_id"].nunique())
+            if bom_df is not None and len(bom_df) > 0 and "assembly_line_id" in bom_df.columns
+            else (int(len(sched_df)) if sched_df is not None else 0)
+        )
+        critical_lines = (
+            int((pd.to_numeric(bom_df["true_net_deficit_qty"], errors="coerce").fillna(0.0) > 0).sum())
+            if bom_df is not None and len(bom_df) > 0 and "true_net_deficit_qty" in bom_df.columns
+            else 0
+        )
+        phantom_units = (
+            float(pd.to_numeric(inv_df["phantom_inventory_qty"], errors="coerce").fillna(0.0).sum())
+            if inv_df is not None and len(inv_df) > 0 and "phantom_inventory_qty" in inv_df.columns
+            else 0.0
+        )
+        phantom_value = (
+            float(pd.to_numeric(inv_df["phantom_inventory_value"], errors="coerce").fillna(0.0).sum())
+            if inv_df is not None and len(inv_df) > 0 and "phantom_inventory_value" in inv_df.columns
+            else 0.0
+        )
+
         return {
             "engine_mode": marts["engine_mode"],
             "compute_source": marts["compute_source"],
             "query_latency_ms": marts["query_latency_ms"],
             "exposure_summary": marts["financial_roi_mart"],
+            "workspace_metrics": {
+                "total_production_lines": total_lines,
+                "critical_shortage_lines": critical_lines,
+                "phantom_inventory_units": phantom_units,
+                "phantom_inventory_value": phantom_value,
+            },
             "ap_summary": marts.get("ap_summary", {}),
             "telemetry": marts["telemetry"],
         }
@@ -216,7 +446,7 @@ def create_app(
         verdict: Optional[str] = Query(None, description="Filter by operational_verdict"),
         limit: int = Query(100, ge=1, le=5000),
     ) -> Dict[str, Any]:
-        marts = client.compute_analytical_marts()
+        marts = active_client().compute_analytical_marts()
         df = marts["triage_queue"]
         if verdict:
             df = df[df["operational_verdict"] == verdict]
@@ -227,7 +457,7 @@ def create_app(
 
     @v1.get("/inventory", tags=["Inventory"])
     def get_inventory_atp() -> Dict[str, Any]:
-        marts = client.compute_analytical_marts()
+        marts = active_client().compute_analytical_marts()
         df = marts["inventory_mart"]
         return {
             "count": len(df),
@@ -236,7 +466,7 @@ def create_app(
 
     @v1.get("/starvation", tags=["BOM Risk"])
     def get_starvation_risk(shortages_only: bool = False) -> Dict[str, Any]:
-        marts = client.compute_analytical_marts()
+        marts = active_client().compute_analytical_marts()
         df = marts["bom_risk_mart"]
         if shortages_only:
             df = df[df["true_net_deficit_qty"] > 0]
@@ -254,7 +484,7 @@ def create_app(
         flagged_only: bool = False,
         limit: int = Query(100, ge=1, le=5000),
     ) -> Dict[str, Any]:
-        marts = client.compute_analytical_marts()
+        marts = active_client().compute_analytical_marts()
         df = marts.get("ap_reconciliation_mart")
         if df is not None and len(df) > 0:
             if flagged_only:
@@ -274,16 +504,23 @@ def create_app(
 
     @v1.post("/simulate", tags=["Simulation"])
     def run_simulation(req: SimulationRequest) -> Dict[str, Any]:
-        sim = client.compute_simulation_marts(
+        sim = active_client().compute_simulation_marts(
             transit_delay_days=req.transit_delay_days,
             quarantine_defect_pct=req.quarantine_defect_pct,
             demand_surge_multiplier=req.demand_surge_multiplier,
         )
+        sim_bom = sim["simulated"].get("bom_risk_mart")
+        if sim_bom is not None and len(sim_bom) > 0 and "hours_to_starvation_harmonized" in sim_bom.columns:
+            min_hrs_vals = pd.to_numeric(sim_bom["hours_to_starvation_harmonized"], errors="coerce").dropna()
+            min_hours_to_halt = float(min_hrs_vals.min()) if len(min_hrs_vals) > 0 else 48.0
+        else:
+            min_hours_to_halt = 48.0
         return {
             "simulation_parameters": sim["simulation_parameters"],
             "delta_net_exposure": sim["delta_net_exposure"],
             "delta_total_exposure": sim["delta_total_exposure"],
             "delta_min_hours_to_halt": sim["delta_min_hours_to_halt"],
+            "min_hours_to_halt": min_hours_to_halt,
             "waterfall": sim["waterfall_data"],
             "exposure_summary": sim["simulated"]["financial_roi_mart"],
         }
@@ -294,7 +531,7 @@ def create_app(
         _: None = Depends(require_write_access),
     ) -> Dict[str, Any]:
         try:
-            latency_ms = client.approve_harmonization_override(
+            latency_ms = active_client().approve_harmonization_override(
                 asn_line_id=req.asn_line_id,
                 resolved_part_num=req.resolved_part_num,
                 normalized_qty=req.normalized_qty,
@@ -313,21 +550,43 @@ def create_app(
         user: str = "api_operator",
         _: None = Depends(require_write_access),
     ) -> Dict[str, Any]:
-        latency_ms = client.revert_planner_override(asn_line_id=asn_line_id, user=user)
+        latency_ms = active_client().revert_planner_override(asn_line_id=asn_line_id, user=user)
         return {"status": "reverted", "latency_ms": latency_ms, "asn_line_id": asn_line_id}
 
     @v1.post("/overrides/reset", tags=["Triage"])
     def reset_overrides(_: None = Depends(require_write_access)) -> Dict[str, Any]:
-        latency_ms = client.reset_planner_overrides()
+        latency_ms = active_client().reset_planner_overrides()
         return {"status": "reset", "latency_ms": latency_ms}
 
     @v1.get("/audit", tags=["Audit"])
     def get_audit_ledger() -> Dict[str, Any]:
-        df, chain_valid = client.get_verified_audit_ledger()
+        df, chain_valid = active_client().get_verified_audit_ledger()
         return {
             "chain_valid": chain_valid,
             "count": len(df),
             "entries": _df_records(df),
+        }
+
+    @v1.post("/sql/query", tags=["Audit"])
+    def execute_readonly_sql(req: SqlQueryRequest) -> Dict[str, Any]:
+        stripped = (req.query or "").strip().rstrip(";")
+        if not stripped or not _READONLY_SQL_RE.match(stripped) or _WRITE_SQL_KEYWORDS_RE.search(stripped):
+            raise HTTPException(
+                status_code=400,
+                detail="Only read-only SELECT, WITH, DESCRIBE, SHOW, or EXPLAIN queries are permitted.",
+            )
+        c = active_client()
+        c._ensure_ready()
+        if c.conn is None:
+            raise HTTPException(status_code=503, detail="DuckDB connection is not active.")
+        try:
+            df = c._fetch_df(stripped)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=f"Query failed: {exc}") from exc
+        return {
+            "count": len(df),
+            "columns": [str(col) for col in df.columns],
+            "rows": _df_records(df.head(req.limit)),
         }
 
     @v1.post("/harmonize/check", tags=["Harmonizer"])
@@ -335,7 +594,7 @@ def create_app(
         part, method, conf = resolve_supplier_sku(
             req.raw_sku,
             req.po_part_num,
-            catalog_map=client._build_catalog_map(),
+            catalog_map=active_client()._build_catalog_map(),
         )
         norm_qty = normalize_uom_quantity(
             req.raw_qty,
@@ -352,6 +611,88 @@ def create_app(
             "normalized_qty": norm_qty,
             "target_uom": req.target_uom,
             "parsed_eta_date": str(parsed_dt) if parsed_dt else None,
+        }
+
+    @v1.post("/ingest/{table_name}/preview", tags=["Ingestion"])
+    async def preview_ingest_file(
+        table_name: str,
+        file: UploadFile = File(...),
+        explicit_mapping: Optional[str] = Form(None),
+        stock_bucket_mode: Optional[str] = Form(None),
+        date_format: Optional[str] = Form(None),
+        sheet_name: Optional[str] = Form(None),
+    ) -> Dict[str, Any]:
+        table_key = table_name.upper()
+        if table_key not in TABLE_SCHEMAS:
+            raise HTTPException(status_code=400, detail=f"Unsupported target table '{table_name}'")
+
+        parsed_mapping: Optional[Dict[str, str]] = None
+        resolved_bucket_mode = "gross_physical"
+        resolved_date_fmt = "DD/MM/YYYY"
+
+        if explicit_mapping is not None and str(explicit_mapping).strip():
+            try:
+                profile = parse_mapping_profile(str(explicit_mapping), target_table=table_key)
+            except (json.JSONDecodeError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid explicit_mapping: {exc}") from exc
+            parsed_mapping = profile["explicit_mapping"]
+            resolved_bucket_mode = profile.get("stock_bucket_mode", resolved_bucket_mode)
+            resolved_date_fmt = profile.get("date_format", resolved_date_fmt)
+
+        if stock_bucket_mode is not None and str(stock_bucket_mode).strip():
+            try:
+                resolved_bucket_mode = normalize_stock_bucket_mode(stock_bucket_mode)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        if date_format is not None and str(date_format).strip():
+            resolved_date_fmt = str(date_format).strip()
+
+        content = await _read_bounded_upload(file, max_upload_bytes, resolved_upload_mb)
+        try:
+            sheets = list_excel_sheets(content, filename=file.filename)
+            selected_sheet: str | int = (
+                str(sheet_name).strip()
+                if sheet_name and str(sheet_name).strip()
+                else _pick_default_sheet(sheets, table_key)
+            )
+            raw_df = load_tabular_file(content, filename=file.filename, sheet_name=selected_sheet)
+            suggested = suggest_column_mapping(raw_df, table_key, explicit_mapping=parsed_mapping)
+            report = validate_and_prepare_table(
+                raw_df,
+                target_table=table_key,
+                explicit_mapping=parsed_mapping,
+                stock_bucket_mode=resolved_bucket_mode,
+                date_format=resolved_date_fmt,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(status_code=422, detail=f"Failed parsing uploaded file: {exc}") from exc
+
+        spec = TABLE_SCHEMAS[table_key]
+        all_canon = get_all_canonical_columns(table_key)
+        required_cols = list(spec["required"])
+        optional_cols = [col for col in all_canon if col not in required_cols]
+
+        return {
+            "table_name": table_key,
+            "filename": file.filename,
+            "sheet_names": sheets,
+            "selected_sheet": selected_sheet if isinstance(selected_sheet, str) else None,
+            "row_count": len(raw_df),
+            "raw_columns": [str(col) for col in raw_df.columns],
+            "required_columns": required_cols,
+            "optional_columns": optional_cols,
+            "suggested_mapping": suggested,
+            "sample_values": _extract_sample_values(raw_df),
+            "sample_rows": _df_records(raw_df.head(5)),
+            "is_valid": report.is_valid,
+            "mapped_columns": report.mapped_columns,
+            "missing_required": report.missing_required,
+            "warnings": report.warnings,
+            "stock_bucket_mode": resolved_bucket_mode,
+            "date_format": resolved_date_fmt,
         }
 
     @v1.post("/ingest/{table_name}", tags=["Ingestion"])
@@ -441,7 +782,8 @@ def create_app(
                 },
             )
 
-        rows = client.ingest_table(report.table_name, report.dataframe)
+        c = active_client()
+        rows = c.ingest_table(report.table_name, report.dataframe)
         return {
             "status": "ingested",
             "table_name": report.table_name,
@@ -449,7 +791,7 @@ def create_app(
             "mapped_columns": report.mapped_columns,
             "stock_bucket_mode": resolved_bucket_mode,
             "warnings": report.warnings,
-            "state_version": client.state_version,
+            "state_version": c.state_version,
         }
 
     @v1.get("/templates", tags=["Ingestion"])
@@ -486,12 +828,13 @@ def create_app(
         extra_asns: int = Query(480, ge=0, le=10000),
         _: None = Depends(require_write_access),
     ) -> Dict[str, Any]:
-        mode, elapsed_ms = client.load_demo_dataset(extra_asns=extra_asns)
+        c = active_client()
+        mode, elapsed_ms = c.load_demo_dataset(extra_asns=extra_asns)
         return {
             "status": "demo_loaded",
             "engine_mode": mode,
             "latency_ms": elapsed_ms,
-            "state_version": client.state_version,
+            "state_version": c.state_version,
         }
 
     @v1.post("/workspace/clear", tags=["System"])
@@ -499,17 +842,18 @@ def create_app(
         delete_csvs: bool = True,
         _: None = Depends(require_write_access),
     ) -> Dict[str, Any]:
-        mode, elapsed_ms = client.clear_workspace(delete_csvs=delete_csvs)
+        c = active_client()
+        mode, elapsed_ms = c.clear_workspace(delete_csvs=delete_csvs)
         return {
             "status": "cleared",
             "engine_mode": mode,
             "latency_ms": elapsed_ms,
-            "state_version": client.state_version,
+            "state_version": c.state_version,
         }
 
     @v1.get("/export/reconciliation", tags=["Export"])
     def export_reconciliation_pack() -> Response:
-        content = client.export_reconciliation_workbook()
+        content = active_client().export_reconciliation_workbook()
         return Response(
             content=content,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -517,6 +861,25 @@ def create_app(
         )
 
     api.include_router(v1)
+
+    web_dist = resolve_web_dist_dir()
+    if web_dist is not None:
+        assets_dir = web_dist / "assets"
+        if assets_dir.is_dir():
+            api.mount("/assets", StaticFiles(directory=str(assets_dir)), name="spa-assets")
+        images_dir = web_dist / "images"
+        if images_dir.is_dir():
+            api.mount("/images", StaticFiles(directory=str(images_dir)), name="spa-images")
+
+        @api.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str) -> Response:
+            if full_path.startswith("api/") or full_path in {"health", "docs", "redoc", "openapi.json"}:
+                raise HTTPException(status_code=404, detail="Not found")
+            candidate = (web_dist / full_path).resolve()
+            if full_path and candidate.is_file() and candidate.is_relative_to(web_dist.resolve()):
+                return FileResponse(candidate)
+            return FileResponse(web_dist / "index.html")
+
     return api
 
 

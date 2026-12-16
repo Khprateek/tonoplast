@@ -3,6 +3,7 @@
 .gitignore
 .venv/
 website/
+frontend/
 __pycache__/
 *.pyc
 *.pyo

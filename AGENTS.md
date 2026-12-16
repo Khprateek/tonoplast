@@ -4,7 +4,7 @@ Guidance for AI coding assistants and human contributors working in `tonoplast`.
 
 ## Project Overview
 
-Tonoplast Community (MIT License) is a local-first operational supply chain reconciliation engine backed by embedded DuckDB SQL, Python UOM/SKU/date harmonization UDFs, a FastAPI REST API (`:8000`), and a Streamlit Cockpit UI (`:8501`).
+Tonoplast Community (MIT License) is a local-first operational supply chain reconciliation engine backed by embedded DuckDB SQL, Python UOM/SKU/date harmonization UDFs, and a unified FastAPI REST API + React Cockpit SPA (`:8000`).
 
 Guiding principle: **deterministic-edge reconciliation** — never fabricate inventory, prices, or dates; surface missing fields and exceptions transparently.
 
@@ -18,8 +18,9 @@ Guiding principle: **deterministic-edge reconciliation** — never fabricate inv
   - `plugins.py`: Open Core extension protocols (`ConnectorPlugin`, `AuthProvider`, `NotificationSink`, `tonoplast.plugins` entry points).
   - `domain_config.py`: Environment-backed `WorkspaceConfig` (`TONOPLAST_*` env vars).
 - `src/tonoplast/ingestion/loader.py`: `TABLE_SCHEMAS`, `load_tabular_file()`, `auto_map_columns()`, `validate_and_prepare_table()`, CSV/XLSX starter template generators.
-- `src/tonoplast/api/server.py`: FastAPI REST app (`create_app()`, `/health`, `/api/v1/*`).
-- `src/tonoplast/app/`: Streamlit Cockpit UI (`app.py`, `components/`, `tabs/`).
+- `src/tonoplast/api/server.py`: FastAPI REST app + SPA host (`create_app()`, `/health`, `/api/v1/*`, `/`).
+- `frontend/` -> `src/tonoplast/web_dist/`: React + TypeScript Cockpit SPA served directly by FastAPI.
+- `src/tonoplast/desktop/`: Persistent OS workspace storage (`workspaces.py`) and native `pywebview` launcher (`launcher.py`).
 - `src/tonoplast/data_generator/`: Deterministic demo plant generator (`seed=202610`).
 - `src/tonoplast/benchmarks/scale_benchmark.py`: DuckDB vs. row-by-row Python benchmark.
 - `tests/`: Automated pytest suite (`test_harmonization.py`, `test_ingestion_and_api.py`, `test_cockpit_smoke.py`).

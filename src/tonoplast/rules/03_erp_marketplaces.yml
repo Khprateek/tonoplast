@@ -1,0 +1,22 @@
+version: 1
+name: erp-and-marketplaces
+column_aliases:
+  ASN_LINES_RAW:
+    asn_number: ["shipment_id", "waybill", "inbound_shipment_id"]
+    raw_supplier_sku: ["item_code", "merchant_sku", "msku", "seller_sku", "variant_sku"]
+    raw_shipped_qty: ["quantity_shipped", "units_shipped"]
+  PURCHASE_ORDER_LINES:
+    po_number: ["order_reference", "po_reference", "document_number", "purchase_order_number"]
+    supplier_id: ["supplier", "vendor", "vendor_account", "supplier_account"]
+    internal_part_num: ["product", "item_code", "item", "item_number"]
+    ordered_qty: ["product_qty", "quantity", "ordered", "ordered_quantity"]
+    ordered_uom: ["product_uom", "purchase_uom", "stock_uom", "units", "purchase_unit"]
+    promised_delivery_date: ["scheduled_date", "required_by", "expected_receipt_date", "requested_receipt_date", "confirmed_delivery_date"]
+  WAREHOUSE_INVENTORY_LEDGER:
+    facility_code: ["location_code", "fulfillment_center", "fulfillment_center_id"]
+    storage_bin_id: ["bin_code", "bin_number"]
+    internal_part_num: ["product", "item_code", "item", "item_number", "variant_sku", "merchant_sku", "msku", "seller_sku"]
+    erp_system_on_hand_qty: ["projected_qty", "available_quantity", "forecasted_quantity", "available_physical", "total_available"]
+    wms_physical_counted_qty: ["on_hand_quantity", "actual_qty", "balance_qty", "on_hand", "physical_inventory", "qty_on_hand", "available", "fulfillable_quantity", "afn_fulfillable_quantity"]
+    allocated_to_prod_qty: ["committed", "reserved_quantity", "afn_reserved_quantity"]
+    quality_hold_qty: ["unavailable", "unsellable_quantity", "afn_unsellable_quantity"]

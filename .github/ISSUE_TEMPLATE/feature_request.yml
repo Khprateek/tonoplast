@@ -26,3 +26,10 @@ body:
         - Vertical Rule Pack / Adapter
         - Documentation / Benchmarking
       default: 0
+  - type: checkboxes
+    id: contributor_interest
+    attributes:
+      label: Contribution Status
+      description: Contributors who raise a valid issue get top priority and will be assigned without question.
+      options:
+        - label: I would like to implement this improvement and submit a PR

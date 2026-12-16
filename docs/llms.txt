@@ -2,7 +2,7 @@
 
 > Tonoplast is an open-core reconciliation engine that turns messy supplier, inventory, and dispatch spreadsheets into verified stock truth, prevented shortages, and recovered cash—without an ERP overhaul.
 
-Tonoplast Community (MIT License) embeds DuckDB columnar SQL, Python harmonization UDFs, a FastAPI REST API (`:8000`), and a Streamlit Cockpit UI (`:8501`) inside one lightweight local or Dockerized Python runtime.
+Tonoplast Community (MIT License) embeds DuckDB columnar SQL, Python harmonization UDFs, a FastAPI REST API, and a React Cockpit SPA (`:8000`) inside one lightweight local or Dockerized Python runtime.
 
 ## Core Capabilities
 

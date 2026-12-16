@@ -103,36 +103,38 @@ def test_cli_audit_demo_exports_five_sheet_workbook(tmp_path, capsys) -> None:
     assert missing_rc == 2
 
 
-def test_cli_serve_invokes_package_app_path(tmp_path, monkeypatch) -> None:
-    """`tonoplast serve` passes the installed package path of app.py to Streamlit."""
-    import streamlit.web.cli as stcli
-    import sys
+def test_cli_serve_invokes_uvicorn_with_spa_app(tmp_path, monkeypatch) -> None:
+    """`tonoplast serve` bootstraps DuckDB and launches unified Uvicorn FastAPI + SPA host."""
+    import uvicorn
 
-    captured_argv: list[str] = []
+    recorded: dict = {}
 
-    def fake_st_main() -> None:
-        captured_argv.extend(sys.argv)
+    def fake_uvicorn_run(app_target: str, *, host: str, port: int, log_level: str) -> None:
+        recorded["app_target"] = app_target
+        recorded["host"] = host
+        recorded["port"] = port
+        recorded["log_level"] = log_level
 
-    monkeypatch.setattr(stcli, "main", fake_st_main)
+    monkeypatch.setattr(uvicorn, "run", fake_uvicorn_run)
     reset_shared_clients()
     try:
         rc = main(
             [
                 "serve",
                 "--demo",
-                "--no-api",
                 "--data-dir",
                 str(tmp_path),
                 "--db-path",
                 ":memory:",
-                "--ui-port",
+                "--host",
+                "127.0.0.1",
+                "--api-port",
                 "8599",
             ]
         )
         assert rc == 0
-        assert captured_argv[0:2] == ["streamlit", "run"]
-        assert Path(captured_argv[2]).exists()
-        assert Path(captured_argv[2]).name == "app.py"
-        assert "--server.port=8599" in captured_argv
+        assert recorded["app_target"] == "tonoplast.api.server:app"
+        assert recorded["host"] == "127.0.0.1"
+        assert recorded["port"] == 8599
     finally:
         reset_shared_clients()

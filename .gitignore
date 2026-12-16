@@ -8,6 +8,7 @@ dist/
 build/
 site/
 node_modules/
+*.tsbuildinfo
 website/.astro/
 website/dist/
 

@@ -36,13 +36,7 @@ def _resolve_package_version() -> str:
     try:
         return pkg_version("tonoplast")
     except PackageNotFoundError:
-        return "0.3.0"
-
-
-def _resolve_cockpit_app_path() -> str:
-    from tonoplast.app import app as cockpit_app
-
-    return str(Path(cockpit_app.__file__).resolve())
+        return "0.3.7"
 
 
 def serve_stack(
@@ -55,14 +49,14 @@ def serve_stack(
     demo_mode: bool | None = None,
     enable_api: bool = True,
 ) -> int:
-    """Bootstrap DuckDB and run the FastAPI REST server + Streamlit Cockpit UI."""
-    from streamlit.web import cli as stcli
+    """Bootstrap DuckDB and run the unified FastAPI + React Cockpit server."""
+    del enable_api  # Retained for CLI flag compatibility; SPA and REST API share one FastAPI host.
 
     resolved_dir = data_dir or os.getenv("DATA_OUTPUT_DIR", "data/raw")
     resolved_db = db_path or os.getenv("TONOPLAST_DB_PATH", "data/tonoplast_db.duckdb")
     resolved_host = host or os.getenv("TONOPLAST_HOST", "0.0.0.0")
-    resolved_api_port = int(api_port if api_port is not None else os.getenv("TONOPLAST_API_PORT", "8000"))
-    resolved_ui_port = str(ui_port if ui_port is not None else os.getenv("STREAMLIT_SERVER_PORT", "8501"))
+    fallback_port = int(ui_port) if ui_port is not None else int(os.getenv("TONOPLAST_API_PORT", "8000"))
+    resolved_port = int(api_port if api_port is not None else fallback_port)
 
     os.environ["DATA_OUTPUT_DIR"] = resolved_dir
     os.environ["TONOPLAST_DB_PATH"] = resolved_db
@@ -80,50 +74,16 @@ def serve_stack(
         f"in {ms:.2f} ms. Schema: {client.sql_schema}"
     )
 
-    api_server: _ThreadedUvicornServer | None = None
-    api_thread: threading.Thread | None = None
-    if enable_api:
-        print(f"[Tonoplast Boot] Starting REST API + Swagger docs on http://{resolved_host}:{resolved_api_port}/docs")
-        api_config = uvicorn.Config(
+    try:
+        print(f"[Tonoplast Boot] Cockpit UI + REST API ready on http://{resolved_host}:{resolved_port} (Swagger: /docs)")
+        uvicorn.run(
             "tonoplast.api.server:app",
             host=resolved_host,
-            port=resolved_api_port,
+            port=resolved_port,
             log_level="info",
         )
-        api_server = _ThreadedUvicornServer(api_config)
-        api_thread = threading.Thread(target=api_server.run, name="tonoplast-api", daemon=True)
-        api_thread.start()
-
-    try:
-        print(f"[Tonoplast Boot] Starting Cockpit UI on http://{resolved_host}:{resolved_ui_port}")
-        app_path = _resolve_cockpit_app_path()
-        os.environ["STREAMLIT_GLOBAL_DEVELOPMENT_MODE"] = "false"
-        os.environ.setdefault("STREAMLIT_BROWSER_GATHER_USAGE_STATS", "false")
-        if parse_bool_env(os.getenv("TONOPLAST_DESKTOP_MODE"), default=False):
-            os.environ.setdefault(
-                "STREAMLIT_SECRETS_FILES",
-                str(Path(resolved_dir).resolve().parent / "secrets.toml"),
-            )
-        sys.argv = [
-            "streamlit",
-            "run",
-            app_path,
-            "--global.developmentMode=false",
-            "--browser.gatherUsageStats=false",
-            f"--server.port={resolved_ui_port}",
-            f"--server.address={resolved_host}",
-            "--server.headless=true",
-        ]
-        try:
-            stcli.main()
-            return 0
-        except SystemExit as exc:
-            return int(exc.code) if isinstance(exc.code, int) else 0
+        return 0
     finally:
-        if api_server is not None:
-            api_server.should_exit = True
-        if api_thread is not None:
-            api_thread.join(timeout=5.0)
         client.close()
 
 
@@ -334,13 +294,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     serve_p = subparsers.add_parser(
         "serve",
-        help="Start unified FastAPI REST API + Streamlit Cockpit UI.",
+        help="Start unified FastAPI Cockpit UI + REST API server.",
     )
     serve_p.add_argument("--data-dir", default=None, help="CSV/XLSX workspace directory (default: data/raw).")
     serve_p.add_argument("--db-path", default=None, help="DuckDB path or :memory: (default: data/tonoplast_db.duckdb).")
     serve_p.add_argument("--host", default=None, help="Bind host (default: 0.0.0.0).")
-    serve_p.add_argument("--api-port", type=int, default=None, help="FastAPI port (default: 8000).")
-    serve_p.add_argument("--ui-port", type=int, default=None, help="Streamlit port (default: 8501).")
+    serve_p.add_argument("--api-port", type=int, default=None, help="Server HTTP port (default: 8000).")
+    serve_p.add_argument("--ui-port", type=int, default=None, help="Alias for --api-port (default: 8000).")
     serve_p.add_argument(
         "--demo",
         action="store_true",
@@ -349,7 +309,7 @@ def build_parser() -> argparse.ArgumentParser:
     serve_p.add_argument(
         "--no-api",
         action="store_true",
-        help="Launch only the Streamlit Cockpit UI without the FastAPI server thread.",
+        help="Deprecated compatibility flag (UI and REST API share one FastAPI host).",
     )
 
     val_p = subparsers.add_parser(

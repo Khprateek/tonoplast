@@ -1,5 +1,11 @@
 blank_issues_enabled: true
 contact_links:
+  - name: 1st Contribution Guide & 5 Contributor Tracks
+    url: https://github.com/tonoplast-labs/tonoplast/blob/main/CONTRIBUTING.md
+    about: Pick your track (ERP YAML Rules, Python/DuckDB, React UI, Supply-Chain Scenarios, or Docs/Tests).
+  - name: 5-Minute ERP Rule Pack Guide (No Python Required)
+    url: https://github.com/tonoplast-labs/tonoplast/blob/main/src/tonoplast/rules/README.md
+    about: Add SAP, Tally, Zoho, Odoo, or regional UOM aliases in pure YAML.
   - name: Security Vulnerability Disclosure
     url: https://github.com/tonoplast-labs/tonoplast/security/advisories/new
     about: Please report security vulnerabilities privately via GitHub Security Advisories instead of a public issue.

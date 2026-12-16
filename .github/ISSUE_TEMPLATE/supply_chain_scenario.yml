@@ -1,0 +1,48 @@
+name: Supply-Chain Edge Case & Scenario
+description: Share a real-world inventory, BOM, UOM/date, or 3-way AP invoice discrepancy scenario (no coding required).
+title: "[Scenario]: "
+labels: ["enhancement", "good first issue"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        No Python or SQL knowledge required! Use this template if you work in supply chain, procurement, warehouse ops, or AP finance and spotted a scenario Tonoplast should catch or handle differently.
+        Please **anonymize all supplier names, part numbers, and prices** before submitting.
+  - type: dropdown
+    id: domain_area
+    attributes:
+      label: Operational Area
+      options:
+        - ASN / Dispatch Matching & Shortages
+        - SKU / UOM / Date Normalization
+        - True ATP & Warehouse Holds (Phantom Stock)
+        - Multi-Level BOM Starvation & Line Stoppage
+        - 3-Way AP Audit (PO <-> GRN <-> Invoice)
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: Real-World Scenario & Anonymized Example
+      description: Describe the operational edge case and paste 1–3 synthetic example rows.
+      placeholder: |
+        Example:
+        PO ordered 500 EA @ $10.00. Supplier shipped 25 BOX_20 (500 EA) and split the invoice into 2 bills (300 EA + 200 EA).
+        Currently flagged as ...
+      validations:
+        required: true
+  - type: textarea
+    id: expected_verdict
+    attributes:
+      label: Expected Operational Verdict / Business Rule
+      description: What should Tonoplast calculate, warn about, or block in this situation?
+    validations:
+      required: true
+  - type: checkboxes
+    id: contributor_interest
+    attributes:
+      label: Contribution Status
+      description: Optional — you can contribute just the scenario/business rule, or implement it too.
+      options:
+        - label: I would like to help write a regression fixture / PR for this scenario
+        - label: I am contributing this as a domain scenario for engineers to implement

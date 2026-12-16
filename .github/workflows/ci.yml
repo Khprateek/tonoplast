@@ -52,11 +52,11 @@ jobs:
 
       - name: Smoke test container endpoints
         run: |
-          docker run -d --name tonoplast-ci -p 8000:8000 -p 8501:8501 tonoplast:ci
+          docker run -d --name tonoplast-ci -p 8000:8000 tonoplast:ci
           trap 'docker logs tonoplast-ci || true; docker rm -f tonoplast-ci || true' EXIT
           for i in $(seq 1 30); do
-            if curl -sf http://localhost:8000/health && curl -sf http://localhost:8501/_stcore/health; then
-              echo "API and UI health endpoints are ready."
+            if curl -sf http://localhost:8000/health && curl -sf http://localhost:8000/; then
+              echo "API and Cockpit SPA endpoints are ready."
               exit 0
             fi
             sleep 2

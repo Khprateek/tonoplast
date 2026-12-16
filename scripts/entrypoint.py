@@ -3,7 +3,7 @@
 Container Entrypoint for Tonoplast Community.
 
 Delegates directly to `tonoplast.cli.serve_stack()` so Docker boots and
-`tonoplast serve` share one unified FastAPI + Streamlit + DuckDB startup path.
+`tonoplast serve` share one unified FastAPI + React SPA + DuckDB startup path.
 """
 
 from __future__ import annotations

@@ -6,13 +6,13 @@ Guide to running **Tonoplast Community** locally via Docker or Python, uploading
 
 ## 1. Local Docker Deployment (UI + REST API)
 
-Launch the containerized stack (persistent DuckDB database + FastAPI REST server + Streamlit Cockpit):
+Launch the containerized stack (persistent DuckDB database + unified FastAPI REST API and React Cockpit UI):
 
 ```bash
 docker compose up -d
 ```
 
-- **Cockpit UI**: `http://localhost:8501`
+- **Cockpit UI**: `http://localhost:8000`
 - **API & Swagger OpenAPI Docs**: `http://localhost:8000/docs`
 - **Health Endpoint**: `http://localhost:8000/health`
 
@@ -35,11 +35,14 @@ Copy-Item .env.example .env
 
 ### Launch Services Locally
 
-Run both the **FastAPI REST Server (`:8000`)** and **Streamlit Cockpit UI (`:8501`)** together via the `tonoplast` CLI:
+Run the unified **FastAPI REST Server + React Cockpit UI (`:8000`)** via the `tonoplast` CLI:
 
 ```powershell
 # Start unified API + Cockpit UI on a clean workspace (set TONOPLAST_DEMO_MODE=true or pass --demo for sample data)
 tonoplast serve --demo
+
+# Launch native desktop window with persistent local plant workspaces
+tonoplast desktop
 
 # Validate CSV/XLSX files against TABLE_SCHEMAS before loading
 tonoplast validate path/to/asn_lines_raw.csv --table ASN_LINES_RAW
@@ -48,24 +51,19 @@ tonoplast validate path/to/asn_lines_raw.csv --table ASN_LINES_RAW
 tonoplast audit --demo --out tonoplast_reconciliation_pack.xlsx
 ```
 
-Or launch services individually (set `TONOPLAST_DB_PATH=:memory:` if running UI and API in separate terminals):
+Or launch directly with Uvicorn:
 
-- **Streamlit Cockpit UI**:
-  ```powershell
-  .\.venv\Scripts\python.exe -m streamlit run src/tonoplast/app/app.py
-  ```
-- **FastAPI REST Server**:
-  ```powershell
-  .\.venv\Scripts\python.exe -m uvicorn tonoplast.api.server:app --host 0.0.0.0 --port 8000 --reload
-  ```
+```powershell
+.\.venv\Scripts\python.exe -m uvicorn tonoplast.api.server:app --host 0.0.0.0 --port 8000 --reload
+```
 
 ---
 
 ## 3. Clean Plant Startup & Importing Real Data
 
-By default (`TONOPLAST_DEMO_MODE=false`), Tonoplast initializes empty DuckDB schema tables (`0` rows) and lets you load your own CSV/Excel files or click **Load Sample Manufacturing Dataset** inside **Tab 1** for evaluation.
+By default (`TONOPLAST_DEMO_MODE=false`), Tonoplast initializes empty DuckDB schema tables (`0` rows) and lets you load your own CSV/Excel/PDF files or click **Load Demo Plant Dataset** in **Dispatch Exception Queue** (or **Workspace → Load Demo Plant Dataset**) for evaluation.
 
-Download blank CSV or multi-sheet Excel templates from **Tab 3 (`3. Import & Templates`)** or the REST API:
+Download blank CSV or multi-sheet Excel templates from **Import & Column Mapper** (or the REST API):
 
 ```bash
 # Download a 10-sheet starter Excel workbook (guide + 9 canonical sheets)

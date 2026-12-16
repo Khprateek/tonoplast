@@ -1,6 +1,6 @@
 # Python SDK & Open Core Plugins
 
-You can embed Tonoplast directly in Python scripts, data pipelines, or custom FastAPI services without launching the Streamlit UI.
+You can embed Tonoplast directly in Python scripts, data pipelines, or custom FastAPI services without launching the web UI server.
 
 ## 1. Ingestion & Harmonization Helpers
 
@@ -96,3 +96,51 @@ my_alerts = "my_tonoplast_plugin:register"
 ```
 
 Verify active plugins at runtime via `GET /health` (`discovered_plugins`, `connectors`) or `marts["telemetry"]["plugins"]`.
+
+## 4. YAML Rule Packs
+
+Add column-header aliases, UOM synonyms, and mismatch reason-code taxonomies without editing Python. Community defaults ship in `src/tonoplast/rules/` (`00_core_tables.yml`, `01_sap_mb52_me2n.yml`, `02_tallyprime_zoho.yml`, `03_erp_marketplaces.yml`, `10_uom_synonyms.yml`, `20_reason_codes.yml`) and load automatically at startup. Custom packs only add to built-in `TABLE_SCHEMAS` aliases, `UOM_SYNONYM_MAP`, and `REASON_CODE_TAXONOMY`, and built-in rules keep priority.
+
+```yaml
+# rules/acme-sap.yml
+version: 1
+name: acme-sap-profile
+column_aliases:
+  PURCHASE_ORDER_LINES:
+    po_number: ["Einkaufsbeleg"]
+    internal_part_num: ["Materialnummer"]
+uom_synonyms:
+  STK: EA
+reason_codes:
+  CUSTOM_QC_HOLD:
+    category: triage
+    severity: warning
+    description: Incoming batch held pending dimensional inspection.
+    action_hint: Route to metrology lab before release.
+```
+
+Point `TONOPLAST_RULE_PACKS` at pack files or directories (separated by `:`, or `;` on Windows) and they load at startup. You can also load them from Python:
+
+```python
+from tonoplast.ingestion import load_rule_packs
+load_rule_packs(["rules/"])
+```
+
+Packs are validated with Pydantic. An unknown version, table, column, severity, or key raises an error instead of being skipped silently.
+
+## 5. PDF Tables (optional extra)
+
+Text-based supplier PDFs (POs, packing slips, dispatch challans) can be imported like CSV/XLSX once the extra is installed:
+
+```bash
+pip install "tonoplast[pdf]"
+```
+
+```python
+from tonoplast.ingestion import load_tabular_file, validate_and_prepare_table
+df = load_tabular_file("challan.pdf")      # first table row = header, cells copied verbatim as strings
+df.attrs["source_pages"]                    # 1-based PDF page for each row
+rep = validate_and_prepare_table(df, "ASN_LINES_RAW")
+```
+
+`POST /api/v1/ingest/{table_name}` and the Import tab accept `.pdf` uploads the same way. Extraction is purely deterministic (`pdfplumber`, MIT): no OCR, no LLM, no arithmetic. Scanned or image-only PDFs return a "No tables found" error. Without the extra, PDF uploads return a 400 error with the install hint.

@@ -1,0 +1,16 @@
+version: 1
+name: tallyprime-zoho-inventory
+column_aliases:
+  ASN_LINES_RAW:
+    po_number_ref: ["purchase_order"]
+  ITEM_MASTER:
+    internal_part_num: ["stock_item"]
+    part_description: ["item_name"]
+  PURCHASE_ORDER_LINES:
+    po_number: ["purchase_order"]
+    supplier_id: ["vendor_name"]
+    internal_part_num: ["stock_item", "item_name"]
+  WAREHOUSE_INVENTORY_LEDGER:
+    storage_bin_id: ["location"]
+    internal_part_num: ["stock_item", "item_name"]
+    wms_physical_counted_qty: ["closing_balance"]

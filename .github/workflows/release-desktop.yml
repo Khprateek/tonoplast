@@ -20,6 +20,7 @@ jobs:
             artifact-name: tonoplast-desktop-macos
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
 
     steps:
       - name: Checkout repository
@@ -34,22 +35,37 @@ jobs:
       - name: Install Tonoplast desktop dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install ".[desktop]"
+          pip install ".[desktop]" pillow
 
       - name: Build standalone desktop bundle
         run: pyinstaller --clean --noconfirm packaging/pyinstaller/tonoplast.spec
 
-      - name: Verify headless audit inside built binary
+      - name: Verify headless audit and package installers
         shell: bash
         run: |
+          APP_VERSION=$(python -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
           if [ "${{ runner.os }}" = "Windows" ]; then
             ./dist/Tonoplast/tonoplast-cli.exe --desktop-server audit --demo --input-dir dist/smoke_ws --json --out dist/smoke_pack.xlsx
             rm -rf dist/smoke_pack.xlsx dist/smoke_ws
+
             powershell -Command "Compress-Archive -Path dist/Tonoplast -DestinationPath dist/${{ matrix.artifact-name }}.zip -Force"
+
+            ISCC_PATH="C:/Program Files (x86)/Inno Setup 6/ISCC.exe"
+            if [ ! -f "$ISCC_PATH" ]; then
+              choco install innosetup -y --no-progress
+            fi
+            MSYS_NO_PATHCONV=1 "$ISCC_PATH" "/DMyAppVersion=${APP_VERSION}" packaging/windows/tonoplast.iss
           else
             ./dist/Tonoplast/tonoplast-cli --desktop-server audit --demo --input-dir dist/smoke_ws --json --out dist/smoke_pack.xlsx
             rm -rf dist/smoke_pack.xlsx dist/smoke_ws
+
             tar -czf dist/${{ matrix.artifact-name }}.tar.gz -C dist Tonoplast
+
+            mkdir -p dist/dmg_stage
+            cp -R dist/Tonoplast.app dist/dmg_stage/Tonoplast.app
+            ln -s /Applications dist/dmg_stage/Applications
+            hdiutil create -volname "Tonoplast" -srcfolder dist/dmg_stage -ov -format UDZO dist/${{ matrix.artifact-name }}.dmg
+            rm -rf dist/dmg_stage
           fi
 
       - name: Upload workflow build artifact
@@ -57,13 +73,15 @@ jobs:
         with:
           name: ${{ matrix.artifact-name }}
           path: |
+            dist/${{ matrix.artifact-name }}-setup.exe
             dist/${{ matrix.artifact-name }}.zip
+            dist/${{ matrix.artifact-name }}.dmg
             dist/${{ matrix.artifact-name }}.tar.gz
           if-no-files-found: ignore
 
   publish-release:
     needs: build-desktop
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: always() && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Download compiled desktop archives
@@ -71,10 +89,20 @@ jobs:
         with:
           path: artifacts
 
-      - name: Attach desktop archives to GitHub Release
+      - name: Generate SHA-256 checksums
+        run: |
+          mkdir -p release_assets
+          if [ -d artifacts ]; then
+            find artifacts -type f \( -name "*.exe" -o -name "*.zip" -o -name "*.dmg" -o -name "*.tar.gz" \) -exec cp {} release_assets/ \;
+          fi
+          if [ -z "$(ls -A release_assets)" ]; then
+            echo "No desktop installer artifacts were produced." >&2
+            exit 1
+          fi
+          (cd release_assets && sha256sum * > SHA256SUMS.txt)
+
+      - name: Attach desktop installers and checksums to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            artifacts/*/*.zip
-            artifacts/*/*.tar.gz
+          files: release_assets/*

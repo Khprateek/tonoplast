@@ -39,21 +39,24 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "ingested_at": lambda _: datetime.now(),
         },
         "aliases": {
-            "asn_line_id": ["asn_line_id", "line_id", "dispatch_line_id"],
-            "asn_number": ["asn_number", "asn_no", "asn", "dispatch_no", "shipment_id", "waybill"],
-            "supplier_id": ["supplier_id", "vendor_id", "vendor_code", "supplier_code"],
-            "po_number_ref": ["po_number_ref", "po_number", "po_no", "po", "purchase_order"],
-            "po_line_number_ref": ["po_line_number_ref", "po_line", "line_number", "line_no"],
-            "raw_supplier_sku": ["raw_supplier_sku", "supplier_sku", "vendor_sku", "part_number", "sku", "item_code"],
-            "raw_shipped_qty": ["raw_shipped_qty", "shipped_qty", "qty", "quantity", "dispatch_qty"],
-            "raw_shipped_uom": ["raw_shipped_uom", "shipped_uom", "uom", "unit", "pack_unit"],
-            "raw_shipment_date": ["raw_shipment_date", "ship_date", "dispatch_date"],
-            "raw_eta_date": ["raw_eta_date", "eta_date", "eta", "expected_delivery", "delivery_date"],
-            "carrier_name": ["carrier_name", "carrier", "transporter", "logistics_partner"],
-            "vehicle_lorry_no": ["vehicle_lorry_no", "vehicle_no", "truck_no", "lorry_no"],
-            "source_format": ["source_format", "channel", "format"],
-            "legacy_etl_status": ["legacy_etl_status", "erp_status", "etl_status"],
-            "anomaly_type": ["anomaly_type", "defect_type", "reason"],
+            col: []
+            for col in (
+                "asn_line_id",
+                "asn_number",
+                "supplier_id",
+                "po_number_ref",
+                "po_line_number_ref",
+                "raw_supplier_sku",
+                "raw_shipped_qty",
+                "raw_shipped_uom",
+                "raw_shipment_date",
+                "raw_eta_date",
+                "carrier_name",
+                "vehicle_lorry_no",
+                "source_format",
+                "legacy_etl_status",
+                "anomaly_type",
+            )
         },
     },
     "ITEM_MASTER": {
@@ -68,16 +71,19 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "criticality_class": "B",
         },
         "aliases": {
-            "internal_part_num": ["internal_part_num", "part_num", "part_no", "sku", "material_code"],
-            "part_description": ["part_description", "description", "part_name", "material_desc"],
-            "part_category": ["part_category", "category", "commodity"],
-            "base_uom": ["base_uom", "uom", "base_unit", "unit"],
-            "standard_pack_size_ea": ["standard_pack_size_ea", "pack_size", "std_pack"],
-            "unit_weight_kg": ["unit_weight_kg", "weight_kg", "unit_weight"],
-            "standard_cost": ["standard_cost", "standard_cost_inr", "unit_cost", "cost"],
-            "safety_stock_qty": ["safety_stock_qty", "safety_stock"],
-            "planned_lead_time_days": ["planned_lead_time_days", "lead_time_days", "lead_time"],
-            "criticality_class": ["criticality_class", "abc_class", "criticality"],
+            col: []
+            for col in (
+                "internal_part_num",
+                "part_description",
+                "part_category",
+                "base_uom",
+                "standard_pack_size_ea",
+                "unit_weight_kg",
+                "standard_cost",
+                "safety_stock_qty",
+                "planned_lead_time_days",
+                "criticality_class",
+            )
         },
     },
     "BILL_OF_MATERIALS": {
@@ -89,13 +95,16 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "assembly_station_code": "STN-MAIN",
         },
         "aliases": {
-            "bom_id": ["bom_id", "id"],
-            "parent_part_num": ["parent_part_num", "parent_sku", "parent_part", "assembly_part"],
-            "component_part_num": ["component_part_num", "component_sku", "child_part", "component"],
-            "qty_per_assembly": ["qty_per_assembly", "qty_per", "bom_qty", "usage_qty"],
-            "scrap_allowance_pct": ["scrap_allowance_pct", "scrap_pct", "scrap"],
-            "bom_level": ["bom_level", "level"],
-            "assembly_station_code": ["assembly_station_code", "station", "work_center"],
+            col: []
+            for col in (
+                "bom_id",
+                "parent_part_num",
+                "component_part_num",
+                "qty_per_assembly",
+                "scrap_allowance_pct",
+                "bom_level",
+                "assembly_station_code",
+            )
         },
     },
     "PURCHASE_ORDER_LINES": {
@@ -111,17 +120,20 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "po_line_status": "OPEN",
         },
         "aliases": {
-            "po_line_id": ["po_line_id"],
-            "po_number": ["po_number", "po_no", "po", "purchasing_document"],
-            "line_number": ["line_number", "po_line", "line_no"],
-            "supplier_id": ["supplier_id", "vendor_id"],
-            "internal_part_num": ["internal_part_num", "part_num", "sku", "material_code", "material"],
-            "ordered_qty": ["ordered_qty", "order_qty", "qty", "open_quantity"],
-            "ordered_uom": ["ordered_uom", "uom", "unit", "order_unit"],
-            "unit_price": ["unit_price", "unit_price_inr", "price"],
-            "order_date": ["order_date"],
-            "promised_delivery_date": ["promised_delivery_date", "promised_date", "due_date", "delivery_date"],
-            "po_line_status": ["po_line_status", "status"],
+            col: []
+            for col in (
+                "po_line_id",
+                "po_number",
+                "line_number",
+                "supplier_id",
+                "internal_part_num",
+                "ordered_qty",
+                "ordered_uom",
+                "unit_price",
+                "order_date",
+                "promised_delivery_date",
+                "po_line_status",
+            )
         },
     },
     "WAREHOUSE_INVENTORY_LEDGER": {
@@ -136,14 +148,17 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "last_cycle_count_ts": lambda _: datetime.now(),
         },
         "aliases": {
-            "ledger_id": ["ledger_id"],
-            "facility_code": ["facility_code", "plant", "warehouse"],
-            "storage_bin_id": ["storage_bin_id", "bin_id", "bin", "location", "storage_location"],
-            "internal_part_num": ["internal_part_num", "part_num", "sku", "material_code", "material"],
-            "erp_system_on_hand_qty": ["erp_system_on_hand_qty", "erp_on_hand", "book_qty"],
-            "wms_physical_counted_qty": ["wms_physical_counted_qty", "physical_qty", "wms_qty", "counted_qty", "unrestricted"],
-            "allocated_to_prod_qty": ["allocated_to_prod_qty", "allocated_qty", "reserved_qty"],
-            "quality_hold_qty": ["quality_hold_qty", "hold_qty", "quarantine_qty", "in_quality_insp"],
+            col: []
+            for col in (
+                "ledger_id",
+                "facility_code",
+                "storage_bin_id",
+                "internal_part_num",
+                "erp_system_on_hand_qty",
+                "wms_physical_counted_qty",
+                "allocated_to_prod_qty",
+                "quality_hold_qty",
+            )
         },
     },
     "PRODUCTION_SCHEDULES": {
@@ -158,14 +173,17 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "schedule_status": "SCHEDULED_ACTIVE",
         },
         "aliases": {
-            "schedule_id": ["schedule_id"],
-            "assembly_line_id": ["assembly_line_id", "line_id", "line"],
-            "assembly_line_name": ["assembly_line_name", "line_name"],
-            "parent_part_num": ["parent_part_num", "parent_sku", "finished_sku", "product_sku"],
-            "planned_output_units": ["planned_output_units", "planned_units", "target_qty"],
-            "finished_unit_value": ["finished_unit_value", "finished_unit_value_inr", "unit_value", "sales_price"],
-            "downtime_burn_rate_hr": ["downtime_burn_rate_hr", "downtime_burn_rate_inr_hr", "burn_rate_hr", "downtime_cost_hr"],
-            "schedule_status": ["schedule_status", "status"],
+            col: []
+            for col in (
+                "schedule_id",
+                "assembly_line_id",
+                "assembly_line_name",
+                "parent_part_num",
+                "planned_output_units",
+                "finished_unit_value",
+                "downtime_burn_rate_hr",
+                "schedule_status",
+            )
         },
     },
     "SUPPLIER_MASTER": {
@@ -180,15 +198,18 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "avg_lead_time_drift_days": 2.0,
         },
         "aliases": {
-            "supplier_id": ["supplier_id", "vendor_id", "vendor_code"],
-            "supplier_name": ["supplier_name", "vendor_name", "name"],
-            "tier_level": ["tier_level", "tier"],
-            "industrial_cluster": ["industrial_cluster", "cluster", "region"],
-            "state_code": ["state_code", "state"],
-            "integration_channel": ["integration_channel", "channel"],
-            "default_date_format": ["default_date_format", "date_format"],
-            "historical_otd_rate": ["historical_otd_rate", "otd_rate"],
-            "avg_lead_time_drift_days": ["avg_lead_time_drift_days", "lead_time_drift"],
+            col: []
+            for col in (
+                "supplier_id",
+                "supplier_name",
+                "tier_level",
+                "industrial_cluster",
+                "state_code",
+                "integration_channel",
+                "default_date_format",
+                "historical_otd_rate",
+                "avg_lead_time_drift_days",
+            )
         },
     },
     "SUPPLIER_CATALOG_CROSS_REF": {
@@ -201,13 +222,16 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "effective_date": lambda _: datetime.now().strftime("%Y-%m-%d"),
         },
         "aliases": {
-            "cross_ref_id": ["cross_ref_id"],
-            "supplier_id": ["supplier_id", "vendor_id"],
-            "supplier_part_num": ["supplier_part_num", "vendor_sku", "raw_supplier_sku"],
-            "clean_supplier_part_num": ["clean_supplier_part_num"],
-            "internal_part_num": ["internal_part_num", "part_num", "sku"],
-            "mapping_confidence": ["mapping_confidence", "confidence"],
-            "is_active": ["is_active", "active"],
+            col: []
+            for col in (
+                "cross_ref_id",
+                "supplier_id",
+                "supplier_part_num",
+                "clean_supplier_part_num",
+                "internal_part_num",
+                "mapping_confidence",
+                "is_active",
+            )
         },
     },
     "SUPPLIER_INVOICES": {
@@ -226,20 +250,23 @@ TABLE_SCHEMAS: Dict[str, Dict[str, Any]] = {
             "ingested_at": lambda _: datetime.now(),
         },
         "aliases": {
-            "invoice_line_id": ["invoice_line_id", "bill_line_id", "inv_line_id"],
-            "invoice_number": ["invoice_number", "invoice_no", "inv_no", "bill_no", "bill_number", "vendor_invoice_no", "document_no"],
-            "invoice_date": ["invoice_date", "bill_date", "inv_date", "posting_date"],
-            "supplier_id": ["supplier_id", "vendor_id", "vendor_code", "supplier_code"],
-            "po_number_ref": ["po_number_ref", "po_number", "po_no", "po", "purchasing_document"],
-            "po_line_number_ref": ["po_line_number_ref", "po_line", "line_number", "line_no"],
-            "grn_number_ref": ["grn_number_ref", "grn_no", "grn_number", "receipt_no", "asn_number", "asn_no"],
-            "raw_supplier_sku": ["raw_supplier_sku", "supplier_sku", "vendor_sku", "part_number", "sku", "material", "item_code"],
-            "billed_qty": ["billed_qty", "invoice_qty", "invoiced_qty", "qty", "quantity", "billed_quantity"],
-            "billed_uom": ["billed_uom", "uom", "unit", "invoice_uom"],
-            "billed_unit_price": ["billed_unit_price", "unit_price", "invoice_rate", "rate", "price"],
-            "billed_line_amount": ["billed_line_amount", "line_amount", "invoice_amount", "amount", "total_amount", "net_amount"],
-            "grn_received_qty": ["grn_received_qty", "grn_qty", "received_qty", "accepted_qty"],
-            "invoice_status": ["invoice_status", "status", "payment_status"],
+            col: []
+            for col in (
+                "invoice_line_id",
+                "invoice_number",
+                "invoice_date",
+                "supplier_id",
+                "po_number_ref",
+                "po_line_number_ref",
+                "grn_number_ref",
+                "raw_supplier_sku",
+                "billed_qty",
+                "billed_uom",
+                "billed_unit_price",
+                "billed_line_amount",
+                "grn_received_qty",
+                "invoice_status",
+            )
         },
     },
 }
@@ -610,13 +637,73 @@ def _read_csv_with_fallback(source: str | Path | bytes | BinaryIO) -> pd.DataFra
         raise
 
 
+def _dedupe_pdf_headers(raw_header: List[str]) -> List[str]:
+    """Ensure unique, non-empty PDF table column names so multi-page pd.concat cannot fail."""
+    used: set[str] = set()
+    deduped: List[str] = []
+    for idx, col in enumerate(raw_header):
+        base = col or f"column_{idx + 1}"
+        candidate = base
+        suffix = 2
+        while candidate in used:
+            candidate = f"{base}_{suffix}"
+            suffix += 1
+        used.add(candidate)
+        deduped.append(candidate)
+    return deduped
+
+
+def _load_pdf_tables(source: str | Path | bytes | BinaryIO) -> pd.DataFrame:
+    """Extract ruled/aligned tables from a text PDF (optional ``tonoplast[pdf]`` extra).
+
+    Deterministic: cells are copied verbatim as strings, nothing is computed or inferred.
+    The first row of each table is its header; repeated header rows on later pages are dropped.
+    ``df.attrs["source_pages"]`` holds the 1-based PDF page each row came from.
+    """
+    try:
+        import pdfplumber
+    except ImportError as exc:
+        raise ValueError("PDF import needs the optional extra: pip install 'tonoplast[pdf]'") from exc
+
+    if isinstance(source, bytes):
+        source = BytesIO(source)
+    elif hasattr(source, "seek"):
+        source.seek(0)
+
+    frames: List[pd.DataFrame] = []
+    pages: List[int] = []
+    raw_header: List[str] | None = None
+    columns: List[str] = []
+    with pdfplumber.open(source) as pdf:
+        for page in pdf.pages:
+            for table in page.extract_tables():
+                rows = [[str(c or "").strip() for c in r] for r in table if any(str(c or "").strip() for c in r)]
+                if not rows:
+                    continue
+                if raw_header is None or len(rows[0]) != len(raw_header):
+                    raw_header, rows = rows[0], rows[1:]
+                    columns = _dedupe_pdf_headers(raw_header)
+                elif rows[0] == raw_header:
+                    rows = rows[1:]
+                if rows:
+                    frames.append(pd.DataFrame(rows, columns=columns, dtype=str))
+                    pages.extend([page.page_number] * len(rows))
+    if not frames:
+        raise ValueError("No tables found in PDF (scanned/image-only PDFs need OCR first).")
+    df = pd.concat(frames, ignore_index=True).replace("", pd.NA)
+    df.attrs["source_pages"] = pages
+    return df
+
+
 def load_tabular_file(
     source: str | Path | bytes | BinaryIO,
     filename: str | None = None,
     sheet_name: str | int = 0,
 ) -> pd.DataFrame:
-    """Loads a CSV or Excel (.xlsx/.xlsm) file into a Pandas DataFrame preserving string ERP IDs."""
+    """Loads a CSV, Excel (.xlsx/.xlsm), or text PDF table into a DataFrame preserving string ERP IDs."""
     name = filename or (str(source) if isinstance(source, (str, Path)) else "upload.csv")
+    if name.lower().endswith(".pdf"):
+        return _load_pdf_tables(source)
     if _is_excel_filename(name):
         if isinstance(source, bytes):
             return pd.read_excel(BytesIO(source), sheet_name=sheet_name, engine="openpyxl", dtype=str)
@@ -652,11 +739,13 @@ def _resolve_column_mapping(
 
     canonical_cols = get_all_canonical_columns(table_key)
     canonical_norm_map: Dict[str, str] = {_normalize_header(c): c for c in canonical_cols}
-    alias_lookup: Dict[str, str] = {}
+    alias_lookup: Dict[str, Tuple[str, int]] = {}
     for canonical_col, aliases in schema["aliases"].items():
-        alias_lookup[_normalize_header(canonical_col)] = canonical_col
-        for al in aliases:
-            alias_lookup[_normalize_header(al)] = canonical_col
+        alias_lookup[_normalize_header(canonical_col)] = (canonical_col, -1)
+        for idx, al in enumerate(aliases):
+            norm_al = _normalize_header(al)
+            if norm_al not in alias_lookup:
+                alias_lookup[norm_al] = (canonical_col, idx)
 
     explicit_clean: Dict[Any, str | None] = {}
     if explicit_mapping:
@@ -712,19 +801,37 @@ def _resolve_column_mapping(
                     f"Duplicate column '{orig_col}' skipped because '{claimed_targets[canon]}' already mapped to '{canon}'."
                 )
 
-    # 3. Alias matches (first matching header wins; duplicate aliases are skipped safely)
+    # 3. Alias matches (more specific alias-list order wins; ties keep first header; duplicates warn safely)
+    locked_targets = set(claimed_targets.keys())
+    alias_winners: Dict[str, Tuple[Any, int]] = {}
     for orig_col in df.columns:
         if orig_col in suppressed or orig_col in rename_map:
             continue
         norm = _normalize_header(str(orig_col))
         if norm in alias_lookup:
-            canon = alias_lookup[norm]
-            if canon not in claimed_targets:
-                rename_map[orig_col] = canon
-                claimed_targets[canon] = orig_col
-            else:
+            canon, priority = alias_lookup[norm]
+            if canon in locked_targets:
                 warnings.append(
                     f"Duplicate alias column '{orig_col}' skipped because '{claimed_targets[canon]}' already mapped to '{canon}'."
+                )
+                continue
+            existing = alias_winners.get(canon)
+            if existing is None:
+                rename_map[orig_col] = canon
+                claimed_targets[canon] = orig_col
+                alias_winners[canon] = (orig_col, priority)
+            elif priority < existing[1]:
+                prev_col = existing[0]
+                del rename_map[prev_col]
+                rename_map[orig_col] = canon
+                claimed_targets[canon] = orig_col
+                alias_winners[canon] = (orig_col, priority)
+                warnings.append(
+                    f"Duplicate alias column '{prev_col}' skipped because '{orig_col}' already mapped to '{canon}'."
+                )
+            else:
+                warnings.append(
+                    f"Duplicate alias column '{orig_col}' skipped because '{existing[0]}' already mapped to '{canon}'."
                 )
 
     return {str(k): v for k, v in rename_map.items()}, warnings
@@ -1253,3 +1360,41 @@ def export_all_templates_xlsx(include_example_rows: bool = False) -> bytes:
             df = get_template_dataframe(tbl, include_example_row=include_example_rows)
             df.to_excel(writer, sheet_name=tbl, index=False)
     return buf.getvalue()
+
+
+UNMAPPED_COLUMN_LABEL = "— Not mapped —"
+
+
+def build_interactive_explicit_mapping(
+    raw_columns: Sequence[str],
+    selections: Dict[str, str],
+) -> Tuple[Dict[str, str], List[str]]:
+    """Convert canonical->source mapper selections into 1-to-1 source->canonical overrides."""
+    explicit_mapping: Dict[str, str] = {}
+    assigned_sources: Dict[str, List[str]] = {}
+
+    for canon_col, src_col in selections.items():
+        if not src_col or src_col == UNMAPPED_COLUMN_LABEL:
+            continue
+        assigned_sources.setdefault(src_col, []).append(canon_col)
+        if len(assigned_sources[src_col]) == 1:
+            explicit_mapping[src_col] = canon_col
+
+    dup_errors = [
+        f"Source column '{src}' is mapped to multiple target fields ({', '.join(targets)}). Assign each header to at most one field."
+        for src, targets in assigned_sources.items()
+        if len(targets) > 1
+    ]
+
+    for raw_col in raw_columns:
+        raw_name = str(raw_col)
+        if raw_name not in explicit_mapping:
+            explicit_mapping[raw_name] = ""
+
+    return explicit_mapping, dup_errors
+
+
+# Populate default Community column aliases from src/tonoplast/rules/*.yml after schema init.
+from tonoplast.ingestion.rule_packs import load_bundled_rule_packs as _load_bundled_rule_packs  # noqa: E402
+
+_load_bundled_rule_packs()

@@ -1,6 +1,6 @@
 # Tonoplast — Full Machine-Readable Technical Reference (`llms-full.txt`)
 
-> Tonoplast is an open-core operational supply chain reconciliation engine (MIT License) powered by embedded DuckDB columnar SQL, deterministic Python SKU/UOM/date harmonization UDFs, a FastAPI REST API (`:8000`), and a Streamlit Cockpit UI (`:8501`).
+> Tonoplast is an open-core operational supply chain reconciliation engine (MIT License) powered by embedded DuckDB columnar SQL, deterministic Python SKU/UOM/date harmonization UDFs, and a unified FastAPI REST API + React Cockpit UI (`:8000`).
 
 - Docs Site: https://tonoplast-labs.github.io/tonoplast/
 - Repository: https://github.com/tonoplast-labs/tonoplast
@@ -12,10 +12,10 @@
 ## 1. Quickstart & Runtime Configuration
 
 ### Run Locally or via Docker
-- Docker Compose: `docker compose up -d` (UI on `:8501`, API & Swagger on `:8000/docs`)
+- Docker Compose: `docker compose up -d` (UI on `:8000/`, API & Swagger on `:8000/docs`)
 - Container Image: `docker pull ghcr.io/tonoplast-labs/tonoplast:latest`
 - Python Unified Entrypoint: `pip install -e ".[dev]" && python scripts/entrypoint.py`
-- Standalone UI / API: `python -m streamlit run src/tonoplast/app/app.py` | `python -m uvicorn tonoplast.api.server:app --reload`
+- Standalone Server: `python -m uvicorn tonoplast.api.server:app --reload`
 - Tests: `pytest -v`
 - Docs strict build: `mkdocs build --strict`
 - Scale benchmark: `python -m tonoplast.benchmarks.scale_benchmark --million-rows`
@@ -30,7 +30,7 @@
 - `TONOPLAST_FREIGHT_BASE` (`0.0`), `TONOPLAST_FREIGHT_MAX` (`0.0`), `TONOPLAST_FREIGHT_PER_KG` (`0.0`)
 - `TONOPLAST_API_KEY`: Optional Bearer / `X-API-Key` enforcement on `/api/v1/*`
 - `TONOPLAST_MAX_UPLOAD_MB` (`25`), `TONOPLAST_CORS_ORIGINS`
-- `TONOPLAST_UI_PORT` (`8501`), `TONOPLAST_API_PORT` (`8000`), `DATA_OUTPUT_DIR` (`data/raw`)
+- `TONOPLAST_API_PORT` (`8000`), `DATA_OUTPUT_DIR` (`data/raw`)
 
 ---
 
