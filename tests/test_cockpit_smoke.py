@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import re
+import threading
 from fastapi.testclient import TestClient
 
 from tonoplast.api.server import create_app
 from tonoplast.engine import reset_shared_clients
+from tonoplast.engine.client import _DUCKDB_LOCK
 from tonoplast.engine.paths import resolve_asset_path, resolve_web_dist_dir
 from tonoplast.ingestion import TEMPLATE_TABLE_ORDER
 
@@ -192,3 +194,137 @@ def test_desktop_netfx_config_and_browser_fallback(tmp_path, monkeypatch) -> Non
     rc = launcher.launch_desktop(workspace="Test Plant", browser_only=False)
     assert rc == 0
     assert opened_urls == ["http://127.0.0.1:8999"]
+
+
+def test_readonly_sql_blocks_external_access_and_literal_keywords(tmp_path) -> None:
+    secret_file = tmp_path / "secret.txt"
+    secret_file.write_text("build-system SECRET_MARKER", encoding="utf-8")
+    csv_file = tmp_path / "secret.csv"
+    csv_file.write_text("secret_marker\nSECRET_CSV_MARKER\n", encoding="utf-8")
+
+    app = create_app(data_dir=str(tmp_path), db_path=":memory:", demo_mode=False, shared=False)
+    with TestClient(app) as client:
+        external = client.post(
+            "/api/v1/sql/query",
+            json={"query": f"SELECT * FROM read_text('{secret_file.as_posix()}')"},
+        )
+        assert external.status_code == 400
+        assert "file system operations are disabled" in external.json()["detail"].lower()
+        assert "SECRET_MARKER" not in external.text
+
+        external_csv = client.post(
+            "/api/v1/sql/query",
+            json={"query": f"SELECT * FROM read_csv('{csv_file.as_posix()}')"},
+        )
+        assert external_csv.status_code == 400
+        assert "file system operations are disabled" in external_csv.json()["detail"].lower()
+        assert "SECRET_CSV_MARKER" not in external_csv.text
+
+        literal = client.post(
+            "/api/v1/sql/query",
+            json={"query": "SELECT 'DELETE FROM x' AS note"},
+        )
+        assert literal.status_code == 200
+        assert literal.json()["rows"][0]["note"] == "DELETE FROM x"
+
+        line_comment = client.post(
+            "/api/v1/sql/query",
+            json={"query": "SELECT 1 AS ok -- UPDATE now\n"},
+        )
+        assert line_comment.status_code == 200
+        assert line_comment.json()["rows"][0]["ok"] == 1
+
+        block_comment = client.post(
+            "/api/v1/sql/query",
+            json={"query": "/* DROP TABLE x */ SELECT 1 AS ok"},
+        )
+        assert block_comment.status_code == 200
+        assert block_comment.json()["rows"][0]["ok"] == 1
+
+        real_write = client.post(
+            "/api/v1/sql/query",
+            json={"query": "SELECT 1; DROP TABLE t"},
+        )
+        assert real_write.status_code == 400
+        assert "read-only" in real_write.json()["detail"].lower()
+
+        normal = client.post(
+            "/api/v1/sql/query",
+            json={"query": "SELECT 1 AS ok"},
+        )
+        assert normal.status_code == 200
+        assert normal.json()["rows"][0]["ok"] == 1
+
+
+def test_readonly_query_serializes_under_duckdb_lock(tmp_path) -> None:
+    app = create_app(data_dir=str(tmp_path), db_path=":memory:", demo_mode=False, shared=False)
+    with TestClient(app) as client:
+        engine = app.state.client
+        engine.execute_readonly_query("SELECT 1 AS ok")
+        result: dict[str, object] = {}
+        started = threading.Event()
+        done = threading.Event()
+        blocked_wait_seconds = 0.4
+
+        def worker() -> None:
+            started.set()
+            try:
+                df = engine.execute_readonly_query("SELECT 1 AS ok")
+                result["rows"] = [
+                    {key: (value.item() if hasattr(value, "item") else value) for key, value in row.items()}
+                    for row in df.to_dict("records")
+                ]
+            except Exception as exc:
+                result["error"] = str(exc)
+            finally:
+                done.set()
+
+        with _DUCKDB_LOCK:
+            thread = threading.Thread(target=worker, daemon=True)
+            thread.start()
+            assert started.wait(timeout=2)
+            assert not done.wait(timeout=blocked_wait_seconds)
+        thread.join(timeout=5)
+        assert not thread.is_alive()
+        assert "error" not in result
+        assert result.get("rows") == [{"ok": 1}]
+
+
+def test_readonly_sql_rejects_lexer_bypass_payloads(tmp_path) -> None:
+    app = create_app(data_dir=str(tmp_path), db_path=":memory:", demo_mode=False, shared=False)
+    with TestClient(app) as client:
+        bypasses = [
+            "SELECT 'unclosed",
+            "SELECT $$'$$ ; DROP TABLE t",
+            "SELECT 1; -- UPDATE\rDROP TABLE x",
+            "SELECT E'\\'' ; DROP TABLE x",
+            "/* /* */ DROP TABLE t */ SELECT 1",
+            "EXPLAIN ANALYZE DELETE FROM t",
+            "SELECT 1; DELETE FROM t",
+        ]
+        for payload in bypasses:
+            response = client.post("/api/v1/sql/query", json={"query": payload})
+            assert response.status_code == 400, payload
+            assert "read-only" in response.json()["detail"].lower(), payload
+
+        lowercase = client.post("/api/v1/sql/query", json={"query": "select 1 AS ok"})
+        assert lowercase.status_code == 200
+        assert lowercase.json()["rows"][0]["ok"] == 1
+
+        word_boundary = client.post("/api/v1/sql/query", json={"query": "SELECT 1 AS updated_at"})
+        assert word_boundary.status_code == 200
+        assert word_boundary.json()["columns"] == ["updated_at"]
+
+
+def test_readonly_query_connection_rejects_write_under_read_only_tx(tmp_path) -> None:
+    app = create_app(data_dir=str(tmp_path), db_path=":memory:", demo_mode=False, shared=False)
+    with TestClient(app) as client:
+        engine = app.state.client
+        engine.execute_readonly_query("SELECT 1 AS ok")
+        rejected = False
+        try:
+            engine.execute_readonly_query("CREATE TABLE ro_probe(id INT)")
+        except Exception:
+            rejected = True
+        assert rejected
+        assert engine.execute_readonly_query("SELECT 1 AS ok").to_dict("records")[0]["ok"] == 1

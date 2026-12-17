@@ -663,6 +663,21 @@ class TonoplastClient:
         df.columns = [str(c).lower() for c in df.columns]
         return df
 
+    def execute_readonly_query(self, sql: str) -> pd.DataFrame:
+        with _DUCKDB_LOCK:
+            self._ensure_ready()
+            if self.conn is None:
+                raise RuntimeError("DuckDB connection is not active.")
+            self.conn.execute("SET enable_external_access = false")
+            self.conn.execute("BEGIN READ ONLY")
+            try:
+                df = self._fetch_df(sql)
+            except Exception:
+                self.conn.execute("ROLLBACK")
+                raise
+            self.conn.execute("COMMIT")
+            return df
+
     def _sync_simulation_parameters(
         self,
         transit_delay_days: int = 0,

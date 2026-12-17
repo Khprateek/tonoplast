@@ -65,6 +65,99 @@ _WRITE_SQL_KEYWORDS_RE = re.compile(
 )
 
 
+def _strip_sql_literals_and_comments(sql: str) -> str | None:
+    sql = sql.replace("\r\n", "\n").replace("\r", "\n")
+    chars: list[str] = []
+    i = 0
+    n = len(sql)
+    while i < n:
+        ch = sql[i]
+        if ch == "$":
+            if i + 1 < n and sql[i + 1] == "$":
+                tag = "$$"
+                close = sql.find(tag, i + 2)
+                if close == -1:
+                    return None
+                chars.append(" ")
+                i = close + len(tag)
+                continue
+            if i + 1 < n and (sql[i + 1].isalpha() or sql[i + 1] == "_"):
+                tag_end = i + 2
+                while tag_end < n and (sql[tag_end].isalnum() or sql[tag_end] == "_"):
+                    tag_end += 1
+                if tag_end < n and sql[tag_end] == "$":
+                    tag = sql[i:tag_end + 1]
+                    close = sql.find(tag, tag_end + 1)
+                    if close == -1:
+                        return None
+                    chars.append(" ")
+                    i = close + len(tag)
+                    continue
+        if ch in ("'", '"', "`"):
+            quote = ch
+            escape_backslash = (
+                quote == "'"
+                and i > 0
+                and sql[i - 1] in ("E", "e")
+                and (i == 1 or not (sql[i - 2].isalnum() or sql[i - 2] == "_"))
+            )
+            i += 1
+            closed = False
+            while i < n:
+                if escape_backslash and sql[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if sql[i] == quote:
+                    if i + 1 < n and sql[i + 1] == quote:
+                        i += 2
+                        continue
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return None
+            chars.append(" ")
+        elif ch == "-" and i + 1 < n and sql[i + 1] == "-":
+            while i < n and sql[i] != "\n":
+                i += 1
+            if i < n:
+                i += 1
+            chars.append(" ")
+        elif ch == "/" and i + 1 < n and sql[i + 1] == "*":
+            i += 2
+            closed = False
+            while i < n:
+                if sql[i] == "*" and i + 1 < n and sql[i + 1] == "/":
+                    i += 2
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return None
+            chars.append(" ")
+        else:
+            chars.append(ch)
+            i += 1
+    return "".join(chars)
+
+
+def _is_readonly_sql(query: str) -> bool:
+    stripped = (query or "").strip().rstrip(";")
+    if not stripped:
+        return False
+    sanitized = _strip_sql_literals_and_comments(stripped)
+    if sanitized is None:
+        return False
+    if len([segment for segment in sanitized.split(";") if segment.strip()]) > 1:
+        return False
+    if not _READONLY_SQL_RE.match(sanitized):
+        return False
+    if _WRITE_SQL_KEYWORDS_RE.search(sanitized):
+        return False
+    return True
+
+
 def _resolve_max_upload_bytes(max_upload_mb: float | None = None) -> tuple[int, float]:
     if max_upload_mb is not None:
         mb = float(max_upload_mb)
@@ -569,18 +662,15 @@ def create_app(
 
     @v1.post("/sql/query", tags=["Audit"])
     def execute_readonly_sql(req: SqlQueryRequest) -> Dict[str, Any]:
-        stripped = (req.query or "").strip().rstrip(";")
-        if not stripped or not _READONLY_SQL_RE.match(stripped) or _WRITE_SQL_KEYWORDS_RE.search(stripped):
+        if not _is_readonly_sql(req.query):
             raise HTTPException(
                 status_code=400,
                 detail="Only read-only SELECT, WITH, DESCRIBE, SHOW, or EXPLAIN queries are permitted.",
             )
+        stripped = (req.query or "").strip().rstrip(";")
         c = active_client()
-        c._ensure_ready()
-        if c.conn is None:
-            raise HTTPException(status_code=503, detail="DuckDB connection is not active.")
         try:
-            df = c._fetch_df(stripped)
+            df = c.execute_readonly_query(stripped)
         except Exception as exc:
             raise HTTPException(status_code=400, detail=f"Query failed: {exc}") from exc
         return {
